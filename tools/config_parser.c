@@ -532,6 +532,14 @@ static int process_global_conf_kv(GHashTable *kv)
 		global_conf.krb5_support = cp_get_group_kv_bool(v);
 	}
 
+	if (group_kv_steal(kv, "server request workqueue", &k, &v)) {
+		g_strchomp(v);
+		if (!g_ascii_strcasecmp(v, "unbound"))
+			global_conf.request_wq_mode = KSMBD_WQ_UNBOUND;
+		else
+			global_conf.request_wq_mode = KSMBD_WQ_PERCPU;
+	}
+
 	if (group_kv_steal(kv, "server multi channel support", &k, &v)) {
 		if (cp_get_group_kv_bool(v))
 			global_conf.flags |=
@@ -594,6 +602,7 @@ static void add_group_global_conf(void)
 	add_group_key_value("share:fake_fscaps = 64"); /* sparse files */
 	add_group_key_value("tcp port = 445");
 	add_group_key_value("workgroup = WORKGROUP");
+	add_group_key_value("server request workqueue = percpu");
 	add_group_key_value("server signing = auto");
 	add_group_key_value("smb2 leases = yes");
 }

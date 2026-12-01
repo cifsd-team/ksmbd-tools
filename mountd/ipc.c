@@ -135,6 +135,7 @@ static int ipc_ksmbd_starting_up(void)
 
 	ev->flags = global_conf.flags;
 	ev->reserved[0] = KSMBD_IPC_FEATURE_QUOTA;
+	ev->request_wq_mode = global_conf.request_wq_mode;
 	ev->signing = global_conf.server_signing;
 	ev->tcp_port = global_conf.tcp_port;
 	ev->ipc_timeout = global_conf.ipc_timeout;

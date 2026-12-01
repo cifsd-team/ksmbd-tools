@@ -61,6 +61,7 @@ struct smbconf_global {
 	unsigned short		ipc_timeout;
 	unsigned int		deadtime;
 	bool			bind_interfaces_only;
+	unsigned char		request_wq_mode;
 	char			**interfaces;
 	unsigned long		file_max;
 	unsigned int		smb2_max_read;

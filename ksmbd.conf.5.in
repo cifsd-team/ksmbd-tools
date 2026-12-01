@@ -335,6 +335,16 @@ Use of SMB3 multi-channel is supported.
 
 Default: \fBserver multi channel support = no\fR
 .TP
+\fBserver request workqueue\fR (G)
+Select the kernel workqueue for incoming SMB requests at server startup.
+With \fBpercpu\fR, requests use the per-CPU queue.
+With \fBunbound\fR, requests use the unbound queue.
+Unrecognized values use the default.
+The kernel must support request workqueue selection.
+Restart the SMB server to apply changes.
+
+Default: \fBserver request workqueue = percpu\fR
+.TP
 \fBserver signing\fR (G)
 Client is allowed or required to use SMB2 signing.
 With \fBserver signing = disabled\fR or \fBserver signing = auto\fR, SMB2 signing is allowed if it is requested by the client.
