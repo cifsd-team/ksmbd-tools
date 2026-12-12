@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <linux/btrfs.h>
 #include <linux/btrfs_tree.h>
+#include <linux/dqblk_xfs.h>
 #include <linux/magic.h>
 #include <glib.h>
 
@@ -57,6 +58,31 @@ static int quota_bytes(uint64_t blocks, __s64 *bytes)
 	return 0;
 }
 
+static int quota_native_state(int fd, struct ksmbd_quota_response *resp)
+{
+	struct fs_quota_statv state = { .qs_version = FS_QSTATV_VERSION1 };
+	int ret;
+
+	ret = quota_fd(fd, Q_XGETQSTATV, 0, &state);
+	if (ret == -ENOSYS) {
+		struct if_dqinfo info;
+
+		/* Q_XGETQSTATV also returns ENOSYS when all quotas are off. */
+		ret = quota_fd(fd, Q_GETINFO, 0, &info);
+		if (ret == -ESRCH)
+			return 0;
+		/* Q_GETINFO alone cannot tell whether limits are enforced. */
+		return ret ? ret : -EOPNOTSUPP;
+	}
+	if (ret)
+		return ret;
+	if (state.qs_flags & FS_QUOTA_UDQ_ENFD)
+		resp->flags = KSMBD_QUOTA_STATE_ENFORCE;
+	else if (state.qs_flags & FS_QUOTA_UDQ_ACCT)
+		resp->flags = KSMBD_QUOTA_STATE_TRACK;
+	return 0;
+}
+
 static int quota_native(int fd, const struct ksmbd_quota_request *req,
 			struct ksmbd_quota_response *resp)
 {
@@ -69,6 +95,8 @@ static int quota_native(int fd, const struct ksmbd_quota_request *req,
 
 		return quota_fd(fd, Q_GETINFO, 0, &info);
 	}
+	if (req->command == KSMBD_QUOTA_GET_STATE)
+		return quota_native_state(fd, resp);
 	if (req->command == KSMBD_QUOTA_SET) {
 		/* Zero in this API disables a limit rather than prohibiting writes. */
 		if (!req->threshold || !req->limit)
@@ -273,14 +301,19 @@ static int quota_btrfs(int fd, struct ksmbd_share *share,
 	if (ret)
 		return ret;
 	ret = quota_btrfs_item(fd, BTRFS_QGROUP_STATUS_KEY, 0, &status, sizeof(status));
-	if (ret) {
-		if (ret == -ENOENT)
-			ret = -EOPNOTSUPP;
+	if (ret && ret != -ENOENT)
+		goto out;
+	flags = ret == -ENOENT ? 0 : le64toh(status.flags);
+	if (!(flags & BTRFS_QGROUP_STATUS_FLAG_ON)) {
+		ret = req->command == KSMBD_QUOTA_GET_STATE ? 0 : -EOPNOTSUPP;
 		goto out;
 	}
-	flags = le64toh(status.flags);
-	if (!(flags & BTRFS_QGROUP_STATUS_FLAG_ON)) {
-		ret = -EOPNOTSUPP;
+	if (req->command == KSMBD_QUOTA_GET_STATE) {
+		resp->flags = KSMBD_QUOTA_STATE_ENFORCE;
+		if (flags & BTRFS_QGROUP_STATUS_FLAG_INCONSISTENT)
+			resp->flags |= KSMBD_QUOTA_STATE_INCOMPLETE;
+		if (flags & BTRFS_QGROUP_STATUS_FLAG_RESCAN)
+			resp->flags |= KSMBD_QUOTA_STATE_REBUILDING;
 		goto out;
 	}
 	if (req->command == KSMBD_QUOTA_PROBE) {
@@ -348,7 +381,7 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 	    size != sizeof(*req) + req->path_len || req->path[0] != '/' ||
 	    strnlen((const char *)req->path, req->path_len) != req->path_len - 1 ||
 	    req->uid == UINT32_MAX || req->command < KSMBD_QUOTA_GET ||
-	    req->command > KSMBD_QUOTA_PROBE)
+	    req->command > KSMBD_QUOTA_GET_STATE)
 		goto out;
 	if (req->command == KSMBD_QUOTA_SET &&
 	    (req->threshold < -1 || req->limit < -1)) {

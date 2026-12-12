@@ -14,6 +14,7 @@
 #include <sys/sysmacros.h>
 #include <linux/btrfs.h>
 #include <linux/btrfs_tree.h>
+#include <linux/dqblk_xfs.h>
 #include <linux/magic.h>
 #include <glib.h>
 #include "quota.h"
@@ -24,6 +25,9 @@
 _Static_assert(sizeof(struct ksmbd_quota_request) == 144, "quota request ABI");
 _Static_assert(offsetof(struct ksmbd_quota_request, path) == 144, "quota path ABI");
 _Static_assert(sizeof(struct ksmbd_quota_response) == 112, "quota response ABI");
+_Static_assert(offsetof(struct ksmbd_quota_response, flags) == 44, "quota flags ABI");
+_Static_assert(KSMBD_QUOTA_GET_STATE == 5, "quota state command ABI");
+_Static_assert(KSMBD_IPC_FEATURE_QUOTA_STATE == 0x02, "quota state feature ABI");
 _Static_assert(KSMBD_EVENT_QUOTA_REQUEST == 18, "quota event ABI");
 _Static_assert(KSMBD_EVENT_QUOTA_RESPONSE == 19, "quota response event ABI");
 
@@ -33,6 +37,8 @@ static uid_t session_uid;
 static unsigned int conn_flags;
 static int session_error, calls, updates, stale, other_volume;
 static int is_btrfs, short_item, missing, quota_error;
+static int state_error, missing_status;
+static uint16_t native_flags;
 static int open_error, reopen_error, reopens, path_closes, data_closes;
 static mode_t target_mode;
 static bool stat_checked, statfs_checked;
@@ -181,6 +187,18 @@ long __wrap_syscall(long number, ...)
 	data = va_arg(args, void *);
 	va_end(args);
 	g_assert_cmpint(fd, ==, 111);
+	if (op == QCMD(Q_XGETQSTATV, USRQUOTA)) {
+		struct fs_quota_statv *state = data;
+
+		g_assert_cmpuint(uid, ==, 0);
+		g_assert_cmpint(state->qs_version, ==, FS_QSTATV_VERSION1);
+		if (state_error) {
+			errno = state_error;
+			return -1;
+		}
+		state->qs_flags = native_flags;
+		return 0;
+	}
 	g_assert_cmpuint(uid, ==, op == (unsigned int)QCMD((unsigned int)Q_GETINFO, USRQUOTA) ? 0 : 1000);
 	if (quota_error) {
 		errno = quota_error;
@@ -241,6 +259,10 @@ int __wrap_ioctl(int fd, unsigned long command, ...)
 		header.type = search->key.min_type;
 		header.offset = search->key.min_offset;
 		if (header.type == BTRFS_QGROUP_STATUS_KEY) {
+			if (missing_status) {
+				search->key.nr_items = 0;
+				return 0;
+			}
 			header.len = sizeof(status);
 			status.flags = htole64(status_flags);
 			item = &status;
@@ -309,6 +331,8 @@ static void reset(void)
 	conn_flags = KSMBD_TREE_CONN_FLAG_WRITABLE;
 	session_error = calls = updates = stale = other_volume = 0;
 	is_btrfs = short_item = missing = quota_error = 0;
+	state_error = missing_status = 0;
+	native_flags = 0;
 	open_error = 0;
 	reopen_error = reopens = path_closes = data_closes = 0;
 	target_mode = S_IFDIR | 0755;
@@ -339,6 +363,8 @@ static void test_auth(void)
 	g_assert_cmpint(run(req, &resp), ==, -EACCES);
 	session_uid = 1000;
 	conn_flags |= KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT;
+	g_assert_cmpint(run(req, &resp), ==, -EACCES);
+	req->command = KSMBD_QUOTA_GET_STATE;
 	g_assert_cmpint(run(req, &resp), ==, -EACCES);
 	g_assert_cmpint(calls, ==, 0);
 	conn_flags = 0;
@@ -441,6 +467,7 @@ static void test_reserved(void)
 	g_assert_cmpint(run(req, &resp), ==, 0);
 	g_assert_cmpuint(resp.used, ==, 2048);
 	g_assert_cmpint(resp.limit, ==, 4096);
+	g_assert_cmpuint(resp.flags, ==, 0);
 	for (i = 0; i < G_N_ELEMENTS(resp.reserved); i++)
 		g_assert_cmpuint(resp.reserved[i], ==, 0);
 	g_free(req);
@@ -509,6 +536,9 @@ static void test_btrfs(void)
 	g_assert_cmpuint(resp.used, ==, 12345);
 	g_assert_cmpint(resp.limit, ==, -1);
 	req->command = KSMBD_QUOTA_SET;
+	req->uid = 2000;
+	g_assert_cmpint(run(req, &resp), ==, -ENOENT);
+	req->uid = 1000;
 	req->limit = 0;
 	g_assert_cmpint(run(req, &resp), ==, 0);
 	g_assert_cmpuint(last_qgroup, ==, 256);
@@ -550,6 +580,88 @@ static void test_btrfs_errors(void)
 	g_free(req);
 }
 
+static void test_native_state(void)
+{
+	struct ksmbd_quota_request *req = request(KSMBD_QUOTA_GET_STATE);
+	struct ksmbd_quota_response resp;
+
+	reset();
+	session_uid = 1000;
+	conn_flags = 0;
+	req->uid = 0;
+	native_flags = FS_QUOTA_GDQ_ACCT | FS_QUOTA_GDQ_ENFD;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, 0);
+	native_flags |= FS_QUOTA_UDQ_ACCT;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_TRACK);
+	native_flags |= FS_QUOTA_UDQ_ENFD;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE);
+	g_assert_cmpuint(resp.uid, ==, req->uid);
+	g_assert_cmpint(calls, ==, 3);
+
+	state_error = EIO;
+	g_assert_cmpint(run(req, &resp), ==, -EIO);
+	g_assert_cmpuint(resp.flags, ==, 0);
+	state_error = ENOSYS;
+	quota_error = ENOSYS;
+	g_assert_cmpint(run(req, &resp), ==, -ENOSYS);
+	quota_error = ESRCH;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, 0);
+	quota_error = EOPNOTSUPP;
+	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
+	quota_error = 0;
+	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
+	g_assert_cmpint(updates, ==, 0);
+	g_free(req);
+}
+
+static void test_btrfs_state(void)
+{
+	struct ksmbd_quota_request *req = request(KSMBD_QUOTA_GET_STATE);
+	struct ksmbd_quota_response resp;
+
+	reset();
+	is_btrfs = 1;
+	req->uid = 0;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE);
+	status_flags |= BTRFS_QGROUP_STATUS_FLAG_INCONSISTENT;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE |
+					KSMBD_QUOTA_STATE_INCOMPLETE);
+	status_flags |= BTRFS_QGROUP_STATUS_FLAG_RESCAN;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE |
+					KSMBD_QUOTA_STATE_INCOMPLETE |
+					KSMBD_QUOTA_STATE_REBUILDING);
+	status_flags &= ~BTRFS_QGROUP_STATUS_FLAG_INCONSISTENT;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE |
+					KSMBD_QUOTA_STATE_REBUILDING);
+	status_flags = 0;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, 0);
+	missing_status = 1;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, 0);
+	req->command = KSMBD_QUOTA_PROBE;
+	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
+	req->command = KSMBD_QUOTA_GET_STATE;
+	missing_status = 0;
+	other_volume = 1;
+	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
+	other_volume = 0;
+	short_item = 1;
+	g_assert_cmpint(run(req, &resp), ==, -EIO);
+	share.btrfs_quota_map = NULL;
+	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
+	g_assert_cmpint(updates, ==, 0);
+	g_free(req);
+}
+
 static void test_probe(void)
 {
 	struct ksmbd_quota_request *req = request(KSMBD_QUOTA_PROBE);
@@ -580,7 +692,9 @@ int main(int argc, char **argv)
 	g_test_add_func("/quota/request-validation", test_request);
 	g_test_add_func("/quota/reserved", test_reserved);
 	g_test_add_func("/quota/native", test_native);
+	g_test_add_func("/quota/native-state", test_native_state);
 	g_test_add_func("/quota/btrfs", test_btrfs);
+	g_test_add_func("/quota/btrfs-state", test_btrfs_state);
 	g_test_add_func("/quota/btrfs-errors", test_btrfs_errors);
 	return g_test_run();
 }

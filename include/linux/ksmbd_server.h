@@ -15,7 +15,18 @@
 
 /* Features advertised in ksmbd_startup_request.reserved[0]. */
 #define KSMBD_IPC_FEATURE_QUOTA		0x01
+#define KSMBD_IPC_FEATURE_QUOTA_STATE	0x02
 #define KSMBD_QUOTA_MAX_PATH		4096
+
+/* FILE_FS_CONTROL_INFORMATION quota state flags. */
+#define KSMBD_QUOTA_STATE_TRACK		0x00000001
+#define KSMBD_QUOTA_STATE_ENFORCE	0x00000002
+#define KSMBD_QUOTA_STATE_INCOMPLETE	0x00000100
+#define KSMBD_QUOTA_STATE_REBUILDING	0x00000200
+#define KSMBD_QUOTA_STATE_MASK		(KSMBD_QUOTA_STATE_TRACK | \
+					 KSMBD_QUOTA_STATE_ENFORCE | \
+					 KSMBD_QUOTA_STATE_INCOMPLETE | \
+					 KSMBD_QUOTA_STATE_REBUILDING)
 
 #define KSMBD_REQ_MAX_ACCOUNT_NAME_SZ	48
 #define KSMBD_REQ_MAX_HASH_SZ		18
@@ -193,6 +204,7 @@ enum ksmbd_quota_command {
 	KSMBD_QUOTA_GET_NEXT,
 	KSMBD_QUOTA_SET,
 	KSMBD_QUOTA_PROBE,
+	KSMBD_QUOTA_GET_STATE,
 };
 
 /*
@@ -227,7 +239,8 @@ struct ksmbd_quota_response {
 	__s64	threshold;
 	__s64	limit;
 	__u32	uid;
-	__u32	reserved[17];
+	__u32	flags;		/* KSMBD_QUOTA_STATE_* for GET_STATE */
+	__u32	reserved[16];
 };
 
 /*

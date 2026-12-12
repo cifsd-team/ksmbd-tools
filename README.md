@@ -310,7 +310,7 @@ It has no soft limit: always set the SMB soft limit to `-1`. A hard limit
 of `-1` removes the referenced-space limit. A zero hard limit blocks further
 allocation.
 Other qgroup limits, including limits on parent qgroups, still apply.
-Deleting quota records through SMB is unsupported. Queries fail while
+Deleting quota records through SMB is unsupported. Usage queries fail while
 accounting is inconsistent or a quota rescan is running. Usage comes from
 the committed quota tree. Use `btrfs qgroup show --sync` to refresh it.
 
