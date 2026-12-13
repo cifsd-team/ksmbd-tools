@@ -397,7 +397,8 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 	}
 	ret = -EACCES;
 	if ((flags & KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT) &&
-	    req->command != KSMBD_QUOTA_PROBE)
+	    req->command != KSMBD_QUOTA_PROBE &&
+	    req->command != KSMBD_QUOTA_GET_STATE)
 		goto out;
 	if ((req->command == KSMBD_QUOTA_GET_NEXT ||
 	     req->command == KSMBD_QUOTA_SET) && uid != 0)

@@ -364,8 +364,6 @@ static void test_auth(void)
 	session_uid = 1000;
 	conn_flags |= KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT;
 	g_assert_cmpint(run(req, &resp), ==, -EACCES);
-	req->command = KSMBD_QUOTA_GET_STATE;
-	g_assert_cmpint(run(req, &resp), ==, -EACCES);
 	g_assert_cmpint(calls, ==, 0);
 	conn_flags = 0;
 	session_uid = 0;
@@ -662,6 +660,32 @@ static void test_btrfs_state(void)
 	g_free(req);
 }
 
+static void test_guest_state(void)
+{
+	struct ksmbd_quota_request *req = request(KSMBD_QUOTA_GET_STATE);
+	struct ksmbd_quota_response resp;
+
+	reset();
+	session_uid = 1000;
+	conn_flags = KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT;
+	native_flags = FS_QUOTA_UDQ_ACCT | FS_QUOTA_UDQ_ENFD;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE);
+	is_btrfs = 1;
+	g_assert_cmpint(run(req, &resp), ==, 0);
+	g_assert_cmpuint(resp.flags, ==, KSMBD_QUOTA_STATE_ENFORCE);
+	req->command = KSMBD_QUOTA_GET;
+	g_assert_cmpint(run(req, &resp), ==, -EACCES);
+	req->command = KSMBD_QUOTA_GET_NEXT;
+	g_assert_cmpint(run(req, &resp), ==, -EACCES);
+	session_uid = 0;
+	conn_flags |= KSMBD_TREE_CONN_FLAG_WRITABLE;
+	req->command = KSMBD_QUOTA_SET;
+	g_assert_cmpint(run(req, &resp), ==, -EACCES);
+	g_assert_cmpint(updates, ==, 0);
+	g_free(req);
+}
+
 static void test_probe(void)
 {
 	struct ksmbd_quota_request *req = request(KSMBD_QUOTA_PROBE);
@@ -695,6 +719,7 @@ int main(int argc, char **argv)
 	g_test_add_func("/quota/native-state", test_native_state);
 	g_test_add_func("/quota/btrfs", test_btrfs);
 	g_test_add_func("/quota/btrfs-state", test_btrfs_state);
+	g_test_add_func("/quota/guest-state", test_guest_state);
 	g_test_add_func("/quota/btrfs-errors", test_btrfs_errors);
 	return g_test_run();
 }
