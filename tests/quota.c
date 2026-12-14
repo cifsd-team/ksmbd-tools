@@ -18,6 +18,7 @@
 #include <linux/magic.h>
 #include <glib.h>
 #include "quota.h"
+#include "ipc.h"
 #include "tools.h"
 #include "management/share.h"
 #include "management/session.h"
@@ -25,11 +26,19 @@
 _Static_assert(sizeof(struct ksmbd_quota_request) == 144, "quota request ABI");
 _Static_assert(offsetof(struct ksmbd_quota_request, path) == 144, "quota path ABI");
 _Static_assert(sizeof(struct ksmbd_quota_response) == 112, "quota response ABI");
+_Static_assert(sizeof(struct ksmbd_quota_entry) == 32, "quota entry ABI");
+_Static_assert(offsetof(struct ksmbd_quota_request, count) == 76, "quota request count ABI");
+_Static_assert(offsetof(struct ksmbd_quota_response, count) == 48, "quota result count ABI");
+_Static_assert(offsetof(struct ksmbd_quota_response, entries) == 112, "quota results ABI");
 _Static_assert(offsetof(struct ksmbd_quota_response, flags) == 44, "quota flags ABI");
 _Static_assert(KSMBD_QUOTA_GET_STATE == 5, "quota state command ABI");
 _Static_assert(KSMBD_IPC_FEATURE_QUOTA_STATE == 0x02, "quota state feature ABI");
+_Static_assert(KSMBD_IPC_FEATURE_QUOTA_BATCH == 0x04, "quota batch feature ABI");
 _Static_assert(KSMBD_EVENT_QUOTA_REQUEST == 18, "quota event ABI");
 _Static_assert(KSMBD_EVENT_QUOTA_RESPONSE == 19, "quota response event ABI");
+_Static_assert(sizeof(struct ksmbd_ipc_msg) + sizeof(struct ksmbd_quota_request) +
+	       KSMBD_QUOTA_MAX_PATH + KSMBD_QUOTA_MAX_ENTRIES * sizeof(struct ksmbd_quota_entry)
+	       <= KSMBD_IPC_MAX_MESSAGE_SIZE, "maximum quota batch fits IPC");
 
 struct smbconf_global global_conf;
 static struct ksmbd_share share;
@@ -45,6 +54,7 @@ static bool stat_checked, statfs_checked;
 static uint64_t status_flags, qgroup_limit, last_qgroup, limit_flags;
 static struct if_nextdqblk native;
 static struct if_dqblk native_update;
+static uint32_t native_end, last_uid;
 
 int sm_get_quota_context(unsigned long long session, unsigned long long tree,
 			 struct ksmbd_share **result, uid_t *uid,
@@ -81,7 +91,7 @@ int __wrap_open(const char *path, int flags, ...)
 		}
 		return 111;
 	}
-	g_assert_cmpstr(path, ==, "/target");
+	g_assert_true(!strcmp(path, "/target") || !strcmp(path, "/dir"));
 	g_assert_true(flags & O_NOFOLLOW);
 	g_assert_true(flags & O_PATH);
 	if (open_error) {
@@ -169,6 +179,7 @@ int __wrap_fstatfs64(int fd, struct statfs64 *st)
 
 long __wrap_syscall(long number, ...)
 {
+	const unsigned int getinfo = QCMD((unsigned int)Q_GETINFO, USRQUOTA);
 	va_list args;
 	int fd;
 	unsigned int op, uid;
@@ -199,12 +210,21 @@ long __wrap_syscall(long number, ...)
 		state->qs_flags = native_flags;
 		return 0;
 	}
-	g_assert_cmpuint(uid, ==, op == (unsigned int)QCMD((unsigned int)Q_GETINFO, USRQUOTA) ? 0 : 1000);
+	if (native_end) {
+		if (uid >= native_end) {
+			errno = ENOENT;
+			return -1;
+		}
+		native.dqb_id = uid;
+		last_uid = uid;
+	} else {
+		g_assert_cmpuint(uid, ==, op == getinfo ? 0 : 1000);
+	}
 	if (quota_error) {
 		errno = quota_error;
 		return -1;
 	}
-	if (op == (unsigned int)QCMD((unsigned int)Q_GETINFO, USRQUOTA)) {
+	if (op == getinfo) {
 		memset(data, 0, sizeof(struct if_dqinfo));
 	} else if (op == (unsigned int)QCMD((unsigned int)Q_SETQUOTA, USRQUOTA)) {
 		native_update = *(struct if_dqblk *)data;
@@ -315,7 +335,10 @@ static struct ksmbd_quota_request *request(unsigned int command)
 
 static int run(struct ksmbd_quota_request *req, struct ksmbd_quota_response *resp)
 {
-	quota_handle_request(req, sizeof(*req) + sizeof("/target"), resp);
+	size_t size = sizeof(*req) + sizeof("/target");
+
+	g_assert_cmpuint(quota_response_size(req, size), ==, sizeof(*resp));
+	g_assert_cmpuint(quota_handle_request(req, size, resp, sizeof(*resp)), ==, sizeof(*resp));
 	g_assert_cmpuint(resp->handle, ==, req->handle);
 	g_assert_cmpuint(resp->cookie, ==, req->cookie);
 	return resp->status;
@@ -343,6 +366,7 @@ static void reset(void)
 	memset(&native, 0, sizeof(native));
 	memset(&native_update, 0, sizeof(native_update));
 	native.dqb_id = 1000;
+	native_end = last_uid = 0;
 	native.dqb_curspace = 2048;
 	native.dqb_bsoftlimit = 3;
 	native.dqb_bhardlimit = 4;
@@ -448,7 +472,7 @@ static void test_request(void)
 	req->limit = -2;
 	g_assert_cmpint(run(req, &resp), ==, -EOPNOTSUPP);
 	g_assert_cmpint(calls, ==, 0);
-	quota_handle_request(req, 4, &resp);
+	quota_handle_request(req, 4, &resp, sizeof(resp));
 	g_assert_cmpint(resp.status, ==, -EINVAL);
 	g_free(req);
 }
@@ -461,11 +485,13 @@ static void test_reserved(void)
 
 	reset();
 	memset(req->reserved, 0xa5, sizeof(req->reserved));
+	req->count = UINT32_MAX;
 	memset(&resp, 0xa5, sizeof(resp));
 	g_assert_cmpint(run(req, &resp), ==, 0);
 	g_assert_cmpuint(resp.used, ==, 2048);
 	g_assert_cmpint(resp.limit, ==, 4096);
 	g_assert_cmpuint(resp.flags, ==, 0);
+	g_assert_cmpuint(resp.count, ==, 0);
 	for (i = 0; i < G_N_ELEMENTS(resp.reserved); i++)
 		g_assert_cmpuint(resp.reserved[i], ==, 0);
 	g_free(req);
@@ -706,9 +732,217 @@ static void test_probe(void)
 	g_free(req);
 }
 
+/* Use a path that needs padding before the entry array. */
+static struct ksmbd_quota_request *batch_request(unsigned int command, unsigned int count)
+{
+	struct ksmbd_quota_request *req = request(command);
+	struct ksmbd_quota_entry *entries;
+	unsigned int i;
+
+	req->count = count;
+	req->path_len = sizeof("/dir");
+	memcpy(req->path, "/dir", req->path_len);
+	if (command == KSMBD_QUOTA_GET_NEXT_BATCH)
+		return req;
+	req = g_realloc(req, sizeof(*req) + 8 + count * sizeof(*entries));
+	entries = (void *)(req->path + 8);
+	memset(req->path + req->path_len, 0, 8 - req->path_len);
+	for (i = 0; i < count; i++) {
+		entries[i] = (struct ksmbd_quota_entry){
+			.uid = 1000 + i,
+			.threshold = -1,
+			.limit = 1024 * (i + 1),
+		};
+	}
+	return req;
+}
+
+static struct ksmbd_quota_response *run_batch(struct ksmbd_quota_request *req, int status)
+{
+	size_t size = sizeof(*req) + req->path_len;
+	struct ksmbd_quota_response *resp;
+	size_t capacity, len;
+
+	if (req->command != KSMBD_QUOTA_GET_NEXT_BATCH)
+		size = sizeof(*req) + 8 + req->count * sizeof(struct ksmbd_quota_entry);
+	capacity = quota_response_size(req, size);
+	resp = g_malloc(capacity);
+	len = quota_handle_request(req, size, resp, capacity);
+	g_assert_cmpuint(resp->handle, ==, req->handle);
+	g_assert_cmpuint(resp->cookie, ==, req->cookie);
+	g_assert_cmpint(resp->status, ==, status);
+	g_assert_cmpuint(len, <=, capacity);
+	g_assert_cmpuint(len, ==, sizeof(*resp) + resp->count * sizeof(*resp->entries));
+	if (status || req->command == KSMBD_QUOTA_SET_BATCH)
+		g_assert_cmpuint(resp->count, ==, 0);
+	return resp;
+}
+
+static void test_batch_access(void)
+{
+	g_autofree struct ksmbd_quota_request *req = batch_request(KSMBD_QUOTA_GET_BATCH, 3);
+	struct ksmbd_quota_entry *entries = (void *)(req->path + 8);
+
+	reset();
+	session_uid = 1000;
+	entries[2].uid = 1000;
+	g_free(run_batch(req, -EACCES));
+	entries[1].uid = 1000;
+	conn_flags |= KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT;
+	g_free(run_batch(req, -EACCES));
+	conn_flags = KSMBD_TREE_CONN_FLAG_WRITABLE;
+	req->command = KSMBD_QUOTA_SET_BATCH;
+	g_free(run_batch(req, -EACCES));
+	req->command = KSMBD_QUOTA_GET_NEXT_BATCH;
+	g_free(run_batch(req, -EACCES));
+	session_uid = 0;
+	conn_flags = 0;
+	req->command = KSMBD_QUOTA_SET_BATCH;
+	g_free(run_batch(req, -EACCES));
+	g_assert_cmpint(reopens, ==, 0);
+	g_assert_cmpint(calls, ==, 0);
+	session_uid = 1000;
+	req->command = KSMBD_QUOTA_GET_BATCH;
+	g_free(run_batch(req, 0));
+	g_assert_cmpint(reopens, ==, 1);
+	g_assert_cmpint(calls, ==, 3);
+}
+
+static void test_batch_size(void)
+{
+	g_autofree struct ksmbd_quota_request *req = batch_request(KSMBD_QUOTA_GET_BATCH, 2);
+	size_t size = sizeof(*req) + 8 + 2 * sizeof(struct ksmbd_quota_entry);
+	size_t capacity = quota_response_size(req, size);
+	g_autofree struct ksmbd_quota_response *resp = g_malloc(capacity);
+
+	reset();
+	g_assert_cmpuint(quota_handle_request(req, size - 1, resp, capacity), ==, sizeof(*resp));
+	g_assert_cmpint(resp->status, ==, -EINVAL);
+	quota_handle_request(req, size, resp, capacity - 1);
+	g_assert_cmpint(resp->status, ==, -EINVAL);
+	req->count = 0;
+	quota_handle_request(req, size, resp, capacity);
+	g_assert_cmpint(resp->status, ==, -EINVAL);
+	req->command = KSMBD_QUOTA_GET_NEXT_BATCH;
+	req->count = KSMBD_QUOTA_MAX_ENTRIES + 1;
+	g_free(run_batch(req, -EINVAL));
+	g_assert_cmpint(reopens, ==, 0);
+}
+
+static void test_batch_native(void)
+{
+	g_autofree struct ksmbd_quota_request *req =
+		batch_request(KSMBD_QUOTA_GET_BATCH, KSMBD_QUOTA_MAX_ENTRIES);
+	struct ksmbd_quota_entry *entries = (void *)(req->path + 8);
+	struct ksmbd_quota_response *resp;
+
+	reset();
+	native_end = 1000 + KSMBD_QUOTA_MAX_ENTRIES;
+	entries[1].uid = native_end;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, KSMBD_QUOTA_MAX_ENTRIES);
+	g_assert_cmpint(resp->entries[1].status, ==, -ENOENT);
+	g_assert_cmpuint(resp->entries[1].uid, ==, native_end);
+	g_assert_cmpuint(resp->entries[2].uid, ==, 1002);
+	g_assert_cmpuint(resp->entries[2].used, ==, 2048);
+	g_assert_cmpint(reopens, ==, 1);
+	g_assert_cmpint(data_closes, ==, 1);
+	g_free(resp);
+
+	req->command = KSMBD_QUOTA_GET_NEXT_BATCH;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, KSMBD_QUOTA_MAX_ENTRIES);
+	g_assert_cmpuint(resp->entries[resp->count - 1].uid, ==, native_end - 1);
+	g_free(resp);
+	req->uid = native_end;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, 0);
+	g_free(resp);
+	native_end = UINT32_MAX;
+	req->uid = UINT32_MAX - 1;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, 1);
+	g_assert_cmpuint(resp->entries[0].uid, ==, UINT32_MAX - 1);
+	g_free(resp);
+}
+
+static void test_batch_set(void)
+{
+	g_autofree struct ksmbd_quota_request *req = batch_request(KSMBD_QUOTA_SET_BATCH, 2);
+	struct ksmbd_quota_entry *entries = (void *)(req->path + 8);
+
+	reset();
+	native_end = 1002;
+	entries[1].uid = UINT32_MAX;
+	g_free(run_batch(req, -EINVAL));
+	entries[1].uid = 1001;
+	entries[1].limit = 0;
+	g_free(run_batch(req, -EOPNOTSUPP));
+	entries[1].limit = INT64_MAX;
+	g_free(run_batch(req, -EOVERFLOW));
+	g_assert_cmpint(updates, ==, 0);
+	entries[1].limit = 2048;
+	g_free(run_batch(req, 0));
+	g_assert_cmpint(updates, ==, 2);
+	g_assert_cmpuint(last_uid, ==, 1001);
+	g_assert_cmpuint(native_update.dqb_bhardlimit, ==, 2);
+
+	/* A backend error stops the batch without retrying earlier updates. */
+	reset();
+	native_end = 1001;
+	g_free(run_batch(req, -ENOENT));
+	g_assert_cmpint(updates, ==, 1);
+	g_assert_cmpint(calls, ==, 2);
+
+	reset();
+	is_btrfs = 1;
+	entries[1].uid = 1002;
+	g_free(run_batch(req, -ENOENT));
+	entries[1].uid = 1001;
+	entries[1].threshold = 1;
+	g_free(run_batch(req, -EOPNOTSUPP));
+	g_assert_cmpint(updates, ==, 0);
+	entries[1].threshold = -1;
+	g_free(run_batch(req, 0));
+	g_assert_cmpint(updates, ==, 2);
+	g_assert_cmpuint(last_qgroup, ==, 257);
+	g_assert_cmpuint(qgroup_limit, ==, 2048);
+}
+
+static void test_batch_btrfs(void)
+{
+	g_autofree struct ksmbd_quota_request *req = batch_request(KSMBD_QUOTA_GET_BATCH, 3);
+	struct ksmbd_quota_response *resp;
+
+	reset();
+	is_btrfs = 1;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, 3);
+	g_assert_cmpuint(resp->entries[0].uid, ==, 1000);
+	g_assert_cmpuint(resp->entries[1].uid, ==, 1001);
+	g_assert_cmpint(resp->entries[2].status, ==, -ENOENT);
+	g_assert_cmpint(reopens, ==, 1);
+	/* Two volume checks, one status lookup and two reads per qgroup. */
+	g_assert_cmpint(calls, ==, 7);
+	g_free(resp);
+	req->command = KSMBD_QUOTA_GET_NEXT_BATCH;
+	missing = 1;
+	resp = run_batch(req, 0);
+	g_assert_cmpuint(resp->count, ==, 1);
+	g_assert_cmpuint(resp->entries[0].uid, ==, 1001);
+	g_free(resp);
+	status_flags |= BTRFS_QGROUP_STATUS_FLAG_RESCAN;
+	g_free(run_batch(req, -EAGAIN));
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/quota/batch/access", test_batch_access);
+	g_test_add_func("/quota/batch/size", test_batch_size);
+	g_test_add_func("/quota/batch/native", test_batch_native);
+	g_test_add_func("/quota/batch/set", test_batch_set);
+	g_test_add_func("/quota/batch/btrfs", test_batch_btrfs);
 	g_test_add_func("/quota/probe", test_probe);
 	g_test_add_func("/quota/auth", test_auth);
 	g_test_add_func("/quota/open-identity", test_identity);

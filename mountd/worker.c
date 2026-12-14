@@ -323,14 +323,15 @@ out:
 
 static int quota_request(struct ksmbd_ipc_msg *msg)
 {
+	const struct ksmbd_quota_request *req = (const void *)msg->payload;
 	struct ksmbd_ipc_msg *reply;
 
-	reply = ipc_msg_alloc(sizeof(struct ksmbd_quota_response));
+	reply = ipc_msg_alloc(quota_response_size(req, msg->sz));
 	if (!reply)
 		return -ENOMEM;
 	reply->type = KSMBD_EVENT_QUOTA_RESPONSE;
-	quota_handle_request((void *)msg->payload, msg->sz,
-			     (void *)reply->payload);
+	reply->sz = quota_handle_request(req, msg->sz, (void *)reply->payload,
+					 reply->sz);
 	ipc_msg_send(reply);
 	ipc_msg_free(reply);
 	return 0;

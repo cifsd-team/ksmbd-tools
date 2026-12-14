@@ -83,55 +83,42 @@ static int quota_native_state(int fd, struct ksmbd_quota_response *resp)
 	return 0;
 }
 
-static int quota_native(int fd, const struct ksmbd_quota_request *req,
-			struct ksmbd_quota_response *resp)
+static int quota_native_set(int fd, const struct ksmbd_quota_entry *entry)
+{
+	struct if_dqblk limits = { 0 };
+
+	limits.dqb_bsoftlimit = entry->threshold == -1 ? 0 :
+		((uint64_t)entry->threshold + QIF_DQBLKSIZE - 1) / QIF_DQBLKSIZE;
+	limits.dqb_bhardlimit = entry->limit == -1 ? 0 :
+		((uint64_t)entry->limit + QIF_DQBLKSIZE - 1) / QIF_DQBLKSIZE;
+	limits.dqb_valid = QIF_BLIMITS;
+	return quota_fd(fd, Q_SETQUOTA, entry->uid, &limits);
+}
+
+static int quota_native_get(int fd, uint32_t uid, bool exact,
+			    struct ksmbd_quota_entry *entry)
 {
 	struct if_nextdqblk next = { 0 };
-	struct if_dqblk limits = { 0 };
 	int ret;
 
-	if (req->command == KSMBD_QUOTA_PROBE) {
-		struct if_dqinfo info;
-
-		return quota_fd(fd, Q_GETINFO, 0, &info);
-	}
-	if (req->command == KSMBD_QUOTA_GET_STATE)
-		return quota_native_state(fd, resp);
-	if (req->command == KSMBD_QUOTA_SET) {
-		/* Zero in this API disables a limit rather than prohibiting writes. */
-		if (!req->threshold || !req->limit)
-			return -EOPNOTSUPP;
-		if (req->threshold > INT64_MAX - (QIF_DQBLKSIZE - 1) ||
-		    req->limit > INT64_MAX - (QIF_DQBLKSIZE - 1))
-			return -EOVERFLOW;
-		limits.dqb_bsoftlimit = req->threshold == -1 ? 0 :
-			((uint64_t)req->threshold + QIF_DQBLKSIZE - 1) /
-			QIF_DQBLKSIZE;
-		limits.dqb_bhardlimit = req->limit == -1 ? 0 :
-			((uint64_t)req->limit + QIF_DQBLKSIZE - 1) /
-			QIF_DQBLKSIZE;
-		limits.dqb_valid = QIF_BLIMITS;
-		return quota_fd(fd, Q_SETQUOTA, req->uid, &limits);
-	}
-
 	/* GETNEXT avoids creating a record when an explicit SID has no quota. */
-	ret = quota_fd(fd, Q_GETNEXTQUOTA, req->uid, &next);
+	ret = quota_fd(fd, Q_GETNEXTQUOTA, uid, &next);
 	if (ret)
 		return ret;
-	if (next.dqb_id < req->uid || next.dqb_id == UINT32_MAX)
+	if (next.dqb_id < uid || next.dqb_id == UINT32_MAX)
 		return -EIO;
-	if (req->command == KSMBD_QUOTA_GET && next.dqb_id != req->uid)
+	if (exact && next.dqb_id != uid)
 		return -ENOENT;
 	if (next.dqb_curspace > INT64_MAX)
 		return -EOVERFLOW;
-	ret = quota_bytes(next.dqb_bsoftlimit, &resp->threshold);
+	ret = quota_bytes(next.dqb_bsoftlimit, &entry->threshold);
 	if (ret)
 		return ret;
-	ret = quota_bytes(next.dqb_bhardlimit, &resp->limit);
+	ret = quota_bytes(next.dqb_bhardlimit, &entry->limit);
 	if (ret)
 		return ret;
-	resp->uid = next.dqb_id;
-	resp->used = next.dqb_curspace;
+	entry->uid = next.dqb_id;
+	entry->used = next.dqb_curspace;
 	return 0;
 }
 
@@ -230,7 +217,7 @@ static int quota_btrfs_item(int fd, unsigned int type, uint64_t qgroup,
 }
 
 static int quota_btrfs_get(int fd, uint64_t qgroup,
-			   struct ksmbd_quota_response *resp)
+			   struct ksmbd_quota_entry *entry)
 {
 	struct btrfs_qgroup_info_item info;
 	struct btrfs_qgroup_limit_item limit;
@@ -249,9 +236,9 @@ static int quota_btrfs_get(int fd, uint64_t qgroup,
 	if (used > INT64_MAX ||
 	    ((flags & BTRFS_QGROUP_LIMIT_MAX_RFER) && max > INT64_MAX))
 		return -EOVERFLOW;
-	resp->used = used;
-	resp->threshold = -1;
-	resp->limit = flags & BTRFS_QGROUP_LIMIT_MAX_RFER ? (__s64)max : -1;
+	entry->used = used;
+	entry->threshold = -1;
+	entry->limit = flags & BTRFS_QGROUP_LIMIT_MAX_RFER ? (__s64)max : -1;
 	return 0;
 }
 
@@ -284,85 +271,281 @@ static int quota_btrfs_volume(int target_fd, struct ksmbd_share *share)
 	return ret;
 }
 
-static int quota_btrfs(int fd, struct ksmbd_share *share,
-		       const struct ksmbd_quota_request *req,
-		       struct ksmbd_quota_response *resp)
+static int quota_btrfs_prepare(int fd, struct ksmbd_share *share,
+			       unsigned int command, GArray **maps,
+			       struct ksmbd_quota_response *resp)
 {
 	struct btrfs_qgroup_status_item status;
-	GArray *maps = NULL;
 	uint64_t flags;
-	unsigned int i;
 	int ret;
 
 	ret = quota_btrfs_volume(fd, share);
 	if (ret)
 		return ret;
-	ret = quota_parse_map(share->btrfs_quota_map, &maps);
+	ret = quota_parse_map(share->btrfs_quota_map, maps);
 	if (ret)
 		return ret;
 	ret = quota_btrfs_item(fd, BTRFS_QGROUP_STATUS_KEY, 0, &status, sizeof(status));
 	if (ret && ret != -ENOENT)
-		goto out;
+		return ret;
 	flags = ret == -ENOENT ? 0 : le64toh(status.flags);
-	if (!(flags & BTRFS_QGROUP_STATUS_FLAG_ON)) {
-		ret = req->command == KSMBD_QUOTA_GET_STATE ? 0 : -EOPNOTSUPP;
-		goto out;
-	}
-	if (req->command == KSMBD_QUOTA_GET_STATE) {
+	if (!(flags & BTRFS_QGROUP_STATUS_FLAG_ON))
+		return command == KSMBD_QUOTA_GET_STATE ? 0 : -EOPNOTSUPP;
+	if (command == KSMBD_QUOTA_GET_STATE) {
 		resp->flags = KSMBD_QUOTA_STATE_ENFORCE;
 		if (flags & BTRFS_QGROUP_STATUS_FLAG_INCONSISTENT)
 			resp->flags |= KSMBD_QUOTA_STATE_INCOMPLETE;
 		if (flags & BTRFS_QGROUP_STATUS_FLAG_RESCAN)
 			resp->flags |= KSMBD_QUOTA_STATE_REBUILDING;
-		goto out;
 	}
-	if (req->command == KSMBD_QUOTA_PROBE) {
-		ret = 0;
-		goto out;
-	}
-	if (req->command != KSMBD_QUOTA_SET &&
+	if ((command == KSMBD_QUOTA_GET || command == KSMBD_QUOTA_GET_NEXT) &&
 	    (flags & (BTRFS_QGROUP_STATUS_FLAG_INCONSISTENT |
-		      BTRFS_QGROUP_STATUS_FLAG_RESCAN))) {
-		ret = -EAGAIN;
-		goto out;
-	}
-	ret = -ENOENT;
-	for (i = 0; i < maps->len; i++) {
-		struct quota_map *map = &g_array_index(maps, struct quota_map, i);
-
-		if (map->uid < req->uid)
-			continue;
-		if (req->command != KSMBD_QUOTA_GET_NEXT && map->uid != req->uid)
-			break;
-		if (req->command == KSMBD_QUOTA_SET) {
-			struct btrfs_ioctl_qgroup_limit_args args = { 0 };
-
-			if (req->threshold != -1) {
-				ret = -EOPNOTSUPP;
-				break;
-			}
-			args.qgroupid = map->qgroup;
-			args.lim.flags = BTRFS_QGROUP_LIMIT_MAX_RFER;
-			args.lim.max_rfer = req->limit == -1 ? UINT64_MAX : (uint64_t)req->limit;
-			ret = ioctl(fd, BTRFS_IOC_QGROUP_LIMIT, &args) ? -errno : 0;
-			break;
-		}
-		ret = quota_btrfs_get(fd, map->qgroup, resp);
-		if (ret == -ENOENT && req->command == KSMBD_QUOTA_GET_NEXT)
-			continue;
-		if (!ret)
-			resp->uid = map->uid;
-		break;
-	}
-out:
-	g_array_free(maps, TRUE);
-	return ret;
+		      BTRFS_QGROUP_STATUS_FLAG_RESCAN)))
+		return -EAGAIN;
+	return 0;
 }
 
-void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
-			  struct ksmbd_quota_response *resp)
+/* The map is sorted by UID. Find the first candidate for GET or GET_NEXT. */
+static unsigned int quota_map_start(const GArray *maps, uint32_t uid)
+{
+	unsigned int low = 0, high = maps->len;
+
+	while (low < high) {
+		unsigned int mid = low + (high - low) / 2;
+
+		if (g_array_index(maps, struct quota_map, mid).uid < uid)
+			low = mid + 1;
+		else
+			high = mid;
+	}
+	return low;
+}
+
+static int quota_btrfs_lookup(int fd, const GArray *maps, uint32_t uid, bool exact,
+			       struct ksmbd_quota_entry *entry)
+{
+	unsigned int i;
+
+	for (i = quota_map_start(maps, uid); i < maps->len; i++) {
+		const struct quota_map *map = &g_array_index(maps, struct quota_map, i);
+		int ret;
+
+		if (exact && map->uid != uid)
+			break;
+		ret = quota_btrfs_get(fd, map->qgroup, entry);
+		if (ret == -ENOENT && !exact)
+			continue;
+		if (!ret)
+			entry->uid = map->uid;
+		return ret;
+	}
+	return -ENOENT;
+}
+
+static int quota_set(int fd, const GArray *maps,
+		     const struct ksmbd_quota_entry *entries, unsigned int count)
+{
+	uint64_t qgroups[KSMBD_QUOTA_MAX_ENTRIES];
+	unsigned int i;
+	int ret;
+
+	/* Check every limit and mapping before changing the first one. */
+	for (i = 0; i < count; i++) {
+		const struct ksmbd_quota_entry *entry = &entries[i];
+
+		if (maps) {
+			unsigned int idx = quota_map_start(maps, entry->uid);
+			const struct quota_map *map;
+
+			if (idx == maps->len)
+				return -ENOENT;
+			map = &g_array_index(maps, struct quota_map, idx);
+			if (map->uid != entry->uid)
+				return -ENOENT;
+			if (entry->threshold != -1)
+				return -EOPNOTSUPP;
+			qgroups[i] = map->qgroup;
+		} else {
+			/* A zero native limit disables enforcement. */
+			if (!entry->threshold || !entry->limit)
+				return -EOPNOTSUPP;
+			if (entry->threshold > INT64_MAX - (QIF_DQBLKSIZE - 1) ||
+			    entry->limit > INT64_MAX - (QIF_DQBLKSIZE - 1))
+				return -EOVERFLOW;
+		}
+	}
+
+	for (i = 0; i < count; i++) {
+		if (maps) {
+			struct btrfs_ioctl_qgroup_limit_args args = { 0 };
+
+			args.qgroupid = qgroups[i];
+			args.lim.flags = BTRFS_QGROUP_LIMIT_MAX_RFER;
+			args.lim.max_rfer = entries[i].limit == -1 ?
+				UINT64_MAX : (uint64_t)entries[i].limit;
+			ret = ioctl(fd, BTRFS_IOC_QGROUP_LIMIT, &args) ? -errno : 0;
+		} else {
+			ret = quota_native_set(fd, &entries[i]);
+		}
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
+struct quota_operation {
+	unsigned int command;
+	unsigned int count;
+	bool batch;
+	struct ksmbd_quota_entry single;
+	const struct ksmbd_quota_entry *entries;
+};
+
+/* Decode old and new commands once so both go through the same access checks. */
+static int quota_decode(const struct ksmbd_quota_request *req, size_t size,
+			struct quota_operation *op)
+{
+	size_t payload = size - sizeof(*req);
+	unsigned int i;
+
+	if (req->path_len < 2 || req->path_len > KSMBD_QUOTA_MAX_PATH ||
+	    req->path_len > payload || req->path[0] != '/' ||
+	    strnlen((const char *)req->path, req->path_len) != req->path_len - 1)
+		return -EINVAL;
+
+	op->single.uid = req->uid;
+	op->single.threshold = req->threshold;
+	op->single.limit = req->limit;
+	op->entries = &op->single;
+	switch (req->command) {
+	case KSMBD_QUOTA_GET_BATCH:
+	case KSMBD_QUOTA_SET_BATCH: {
+		size_t offset = (req->path_len + 7) & ~7U;
+
+		if (!req->count || req->count > KSMBD_QUOTA_MAX_ENTRIES ||
+		    payload != offset + req->count * sizeof(*op->entries))
+			return -EINVAL;
+		op->entries = (const void *)(req->path + offset);
+		op->command = req->command == KSMBD_QUOTA_GET_BATCH ?
+			KSMBD_QUOTA_GET : KSMBD_QUOTA_SET;
+		op->count = req->count;
+		break;
+	}
+	case KSMBD_QUOTA_GET_NEXT_BATCH:
+		if (payload != req->path_len || req->uid == UINT32_MAX ||
+		    !req->count || req->count > KSMBD_QUOTA_MAX_ENTRIES)
+			return -EINVAL;
+		op->command = KSMBD_QUOTA_GET_NEXT;
+		op->count = req->count;
+		break;
+	case KSMBD_QUOTA_GET:
+	case KSMBD_QUOTA_GET_NEXT:
+	case KSMBD_QUOTA_SET:
+	case KSMBD_QUOTA_PROBE:
+	case KSMBD_QUOTA_GET_STATE:
+		if (payload != req->path_len || req->uid == UINT32_MAX)
+			return -EINVAL;
+		op->command = req->command;
+		op->count = 1;
+		break;
+	default:
+		return -EINVAL;
+	}
+	op->batch = op->command != req->command;
+	if (op->command == KSMBD_QUOTA_GET_NEXT)
+		return 0;
+	for (i = 0; i < op->count; i++) {
+		const struct ksmbd_quota_entry *entry = &op->entries[i];
+
+		if (entry->uid == UINT32_MAX)
+			return -EINVAL;
+		if (op->command == KSMBD_QUOTA_SET &&
+		    (entry->threshold < -1 || entry->limit < -1))
+			return -EOPNOTSUPP;
+	}
+	return 0;
+}
+
+static int quota_check_access(const struct quota_operation *op, uid_t uid,
+			      unsigned int flags)
+{
+	unsigned int i;
+
+	if (op->command == KSMBD_QUOTA_PROBE || op->command == KSMBD_QUOTA_GET_STATE)
+		return 0;
+	if (flags & KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT)
+		return -EACCES;
+	if (op->command == KSMBD_QUOTA_SET && !(flags & KSMBD_TREE_CONN_FLAG_WRITABLE))
+		return -EACCES;
+	if (!uid)
+		return 0;
+	if (op->command != KSMBD_QUOTA_GET)
+		return -EACCES;
+	for (i = 0; i < op->count; i++) {
+		if (op->entries[i].uid != uid)
+			return -EACCES;
+	}
+	return 0;
+}
+
+static int quota_get(int fd, const GArray *maps, const struct quota_operation *op,
+		     struct ksmbd_quota_response *resp)
+{
+	bool exact = op->command == KSMBD_QUOTA_GET;
+	uint32_t uid = op->single.uid;
+	unsigned int i;
+
+	for (i = 0; i < op->count; i++) {
+		struct ksmbd_quota_entry entry = { 0 };
+		int ret;
+
+		if (exact)
+			uid = op->entries[i].uid;
+		else if (uid == UINT32_MAX)
+			break;
+		if (maps)
+			ret = quota_btrfs_lookup(fd, maps, uid, exact, &entry);
+		else
+			ret = quota_native_get(fd, uid, exact, &entry);
+		if (ret == -ENOENT && op->batch) {
+			if (!exact)
+				break;
+			entry.uid = uid;
+			entry.status = -ENOENT;
+		} else if (ret) {
+			return ret;
+		}
+		if (!op->batch) {
+			resp->uid = entry.uid;
+			resp->used = entry.used;
+			resp->threshold = entry.threshold;
+			resp->limit = entry.limit;
+			return 0;
+		}
+		resp->entries[i] = entry;
+		uid = entry.uid + 1;
+	}
+	resp->count = i;
+	return 0;
+}
+
+size_t quota_response_size(const struct ksmbd_quota_request *req, size_t size)
+{
+	size_t len = sizeof(struct ksmbd_quota_response);
+
+	if (size >= sizeof(*req) && req->count <= KSMBD_QUOTA_MAX_ENTRIES &&
+	    (req->command == KSMBD_QUOTA_GET_BATCH ||
+	     req->command == KSMBD_QUOTA_GET_NEXT_BATCH))
+		len += req->count * sizeof(struct ksmbd_quota_entry);
+	return len;
+}
+
+size_t quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
+			    struct ksmbd_quota_response *resp, size_t capacity)
 {
 	struct ksmbd_share *share = NULL;
+	struct quota_operation op = { 0 };
+	g_autoptr(GArray) maps = NULL;
 	struct stat st;
 	struct statfs fs;
 	uid_t uid;
@@ -370,6 +553,8 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 	char fd_path[64];
 	int path_fd = -1, fd = -1, ret = -EINVAL;
 
+	if (capacity < sizeof(*resp))
+		return 0;
 	memset(resp, 0, sizeof(*resp));
 	if (size >= sizeof(req->handle))
 		resp->handle = req->handle;
@@ -377,17 +562,11 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 		goto out;
 	resp->cookie = req->cookie;
 	resp->uid = req->uid;
-	if (req->path_len < 2 || req->path_len > KSMBD_QUOTA_MAX_PATH ||
-	    size != sizeof(*req) + req->path_len || req->path[0] != '/' ||
-	    strnlen((const char *)req->path, req->path_len) != req->path_len - 1 ||
-	    req->uid == UINT32_MAX || req->command < KSMBD_QUOTA_GET ||
-	    req->command > KSMBD_QUOTA_GET_STATE)
+	if (capacity < quota_response_size(req, size))
 		goto out;
-	if (req->command == KSMBD_QUOTA_SET &&
-	    (req->threshold < -1 || req->limit < -1)) {
-		ret = -EOPNOTSUPP;
+	ret = quota_decode(req, size, &op);
+	if (ret)
 		goto out;
-	}
 	ret = sm_get_quota_context(req->session_id, req->connect_id,
 				   &share, &uid, &flags);
 	if (ret) {
@@ -395,18 +574,8 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 			ret = -EACCES;
 		goto out;
 	}
-	ret = -EACCES;
-	if ((flags & KSMBD_TREE_CONN_FLAG_GUEST_ACCOUNT) &&
-	    req->command != KSMBD_QUOTA_PROBE &&
-	    req->command != KSMBD_QUOTA_GET_STATE)
-		goto out;
-	if ((req->command == KSMBD_QUOTA_GET_NEXT ||
-	     req->command == KSMBD_QUOTA_SET) && uid != 0)
-		goto out;
-	if (req->command == KSMBD_QUOTA_GET && uid != 0 && req->uid != uid)
-		goto out;
-	if (req->command == KSMBD_QUOTA_SET &&
-	    !(flags & KSMBD_TREE_CONN_FLAG_WRITABLE))
+	ret = quota_check_access(&op, uid, flags);
+	if (ret)
 		goto out;
 
 	/* Pin the object without invoking a device's open method. */
@@ -438,10 +607,25 @@ void quota_handle_request(const struct ksmbd_quota_request *req, size_t size,
 		ret = -errno;
 		goto out;
 	}
-	if (fs.f_type == BTRFS_SUPER_MAGIC)
-		ret = quota_btrfs(fd, share, req, resp);
+	if (fs.f_type == BTRFS_SUPER_MAGIC) {
+		ret = quota_btrfs_prepare(fd, share, op.command, &maps, resp);
+		if (ret || op.command == KSMBD_QUOTA_PROBE ||
+		    op.command == KSMBD_QUOTA_GET_STATE)
+			goto out;
+	} else if (op.command == KSMBD_QUOTA_PROBE) {
+		struct if_dqinfo info;
+
+		ret = quota_fd(fd, Q_GETINFO, 0, &info);
+		goto out;
+	} else if (op.command == KSMBD_QUOTA_GET_STATE) {
+		ret = quota_native_state(fd, resp);
+		goto out;
+	}
+
+	if (op.command == KSMBD_QUOTA_SET)
+		ret = quota_set(fd, maps, op.entries, op.count);
 	else
-		ret = quota_native(fd, req, resp);
+		ret = quota_get(fd, maps, &op, resp);
 out:
 	if (fd >= 0)
 		close(fd);
@@ -449,4 +633,5 @@ out:
 		close(path_fd);
 	put_ksmbd_share(share);
 	resp->status = ret;
+	return sizeof(*resp) + resp->count * sizeof(*resp->entries);
 }
