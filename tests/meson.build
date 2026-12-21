@@ -8,7 +8,7 @@ quota_test = executable(
     '-Wl,--wrap=open,--wrap=open64,--wrap=close,--wrap=fstat,--wrap=fstat64,--wrap=__fxstat,--wrap=__fxstat64,--wrap=fstatfs,--wrap=fstatfs64,--wrap=syscall,--wrap=ioctl',
   ],
 )
-test('quota', quota_test)
+test('quota', quota_test, args: '--tap', protocol: 'tap')
 
 rpc_test = executable(
   'rpc-test',
@@ -17,4 +17,4 @@ rpc_test = executable(
   dependencies: glib_dep,
   link_with: mountd_lib,
 )
-test('rpc', rpc_test)
+test('rpc', rpc_test, args: '--tap', protocol: 'tap')
