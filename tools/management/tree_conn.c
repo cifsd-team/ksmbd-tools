@@ -5,6 +5,7 @@
  *   linux-cifsd-devel@lists.sourceforge.net
  */
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <glib.h>
@@ -40,18 +41,13 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
 {
 	struct ksmbd_user *user = NULL;
 	struct ksmbd_share *share = NULL;
+	struct ksmbd_session *sess;
 	struct ksmbd_tree_conn *conn = new_ksmbd_tree_conn();
 	int ret;
 
 	if (!conn) {
 		resp->status = KSMBD_TREE_CONN_STATUS_NOMEM;
 		return -ENOMEM;
-	}
-
-	if (sm_check_sessions_capacity(req->session_id)) {
-		resp->status = KSMBD_TREE_CONN_STATUS_TOO_MANY_SESSIONS;
-		pr_debug("treecon: Too many active sessions\n");
-		goto out_error;
 	}
 
 	if (global_conf.map_to_guest == KSMBD_CONF_MAP_TO_GUEST_NEVER) {
@@ -75,12 +71,6 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
 		set_conn_flag(conn, KSMBD_TREE_CONN_FLAG_READ_ONLY);
 	if (test_share_flag(share, KSMBD_SHARE_FLAG_UPDATE))
 		set_conn_flag(conn, KSMBD_TREE_CONN_FLAG_UPDATE);
-
-	if (shm_open_connection(share)) {
-		resp->status = KSMBD_TREE_CONN_STATUS_TOO_MANY_CONNS;
-		pr_debug("treecon: Too many connections to net share\n");
-		goto out_error;
-	}
 
 	ret = shm_lookup_hosts_map(share,
 				   KSMBD_SHARE_HOSTS_ALLOW_MAP,
@@ -198,13 +188,37 @@ int tcm_handle_tree_connect(struct ksmbd_tree_connect_request *req,
 	}
 
 bind:
+	/*
+	 * Open the share last, so that a request refused for another reason
+	 * never takes up one of its connections.
+	 */
+	ret = sm_reserve_session(req->session_id, user, &sess);
+	if (ret) {
+		if (ret == -ENOSPC) {
+			resp->status = KSMBD_TREE_CONN_STATUS_TOO_MANY_SESSIONS;
+			pr_debug("treecon: Too many active sessions\n");
+		} else {
+			resp->status = KSMBD_TREE_CONN_STATUS_NOMEM;
+			pr_err("treecon: Unable to bind tree connection\n");
+		}
+		goto out_error;
+	}
+	/* The session owns the user reference now. */
+	user = NULL;
+
+	if (shm_open_connection(share)) {
+		resp->status = KSMBD_TREE_CONN_STATUS_TOO_MANY_CONNS;
+		pr_debug("treecon: Too many connections to net share\n");
+		shm_close_connection(share);
+		sm_release_session(sess);
+		goto out_error;
+	}
+
 	conn->id = req->connect_id;
 	conn->share = share;
-	resp->status = KSMBD_TREE_CONN_STATUS_OK;
 	resp->connection_flags = conn->flags;
-
-	if (sm_handle_tree_connect(req->session_id, user, conn))
-		pr_err("treecon: Unable to bind tree connection\n");
+	sm_bind_tree_conn(sess, conn);
+	resp->status = KSMBD_TREE_CONN_STATUS_OK;
 
 	g_rw_lock_writer_lock(&share->update_lock);
 	clear_share_flag(share, KSMBD_SHARE_FLAG_UPDATE);
@@ -212,8 +226,7 @@ bind:
 
 	return 0;
 out_error:
-	tcm_tree_conn_free(conn);
-	shm_close_connection(share);
+	g_free(conn);
 	put_ksmbd_share(share);
 	put_ksmbd_user(user);
 	return -EINVAL;
