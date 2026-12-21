@@ -234,6 +234,7 @@ asn1_oid_decode(struct asn1_ctx *ctx,
 	unsigned int size;
 	unsigned long *optr;
 
+	*oid = NULL;
 	size = eoc - ctx->pointer + 1;
 
 	/* first subid actually encodes first two subids */

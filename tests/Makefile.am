@@ -1,9 +1,15 @@
 AM_CFLAGS = -I$(top_srcdir)/include $(GLIB_CFLAGS)
 check_PROGRAMS = quota-test rpc-test
+if HAVE_LIBKRB5
+check_PROGRAMS += spnego-test
+endif
 TESTS = $(check_PROGRAMS)
 quota_test_SOURCES = quota.c ../mountd/quota.c
 quota_test_LDADD = $(GLIB_LIBS)
 quota_test_LDFLAGS = -Wl,--wrap=open,--wrap=open64,--wrap=close,--wrap=fstat,--wrap=fstat64,--wrap=__fxstat,--wrap=__fxstat64,--wrap=fstatfs,--wrap=fstatfs64,--wrap=syscall,--wrap=ioctl
 rpc_test_SOURCES = rpc.c
 rpc_test_LDADD = $(top_builddir)/mountd/libmountd.a $(GLIB_LIBS)
+spnego_test_SOURCES = spnego.c ../tools/management/spnego.c ../tools/asn1.c
+spnego_test_CPPFLAGS = -I$(top_srcdir)/tools/management
+spnego_test_LDADD = $(GLIB_LIBS)
 EXTRA_DIST = meson.build

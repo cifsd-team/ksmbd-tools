@@ -114,6 +114,9 @@ static int decode_asn1_header(struct asn1_ctx *ctx, unsigned char **end,
 	if (asn1_header_decode(ctx, end, &d_cls, &d_con, &d_tag) == 0 ||
 		(d_cls != cls || d_con != con || d_tag != tag))
 		return -EINVAL;
+	/* SPNEGO tokens are DER, so an indefinite length is not valid. */
+	if (!*end)
+		return -EINVAL;
 	return 0;
 }
 

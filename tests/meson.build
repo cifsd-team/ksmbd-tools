@@ -10,6 +10,18 @@ quota_test = executable(
 )
 test('quota', quota_test, args: '--tap', protocol: 'tap')
 
+if krb5_dep.found()
+  spnego_test = executable(
+    'spnego-test',
+    'spnego.c',
+    '../tools/management/spnego.c',
+    '../tools/asn1.c',
+    include_directories: [include_dirs, include_directories('../tools/management')],
+    dependencies: glib_dep,
+  )
+  test('spnego', spnego_test, args: '--tap', protocol: 'tap')
+endif
+
 rpc_test = executable(
   'rpc-test',
   'rpc.c',
