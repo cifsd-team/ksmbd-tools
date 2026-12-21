@@ -209,6 +209,12 @@ struct ksmbd_user *usm_lookup_user_casefold(const char *name)
 		return NULL;
 
 	g_rw_lock_reader_lock(&users_table_lock);
+	/* Names differing only in case are distinct users, so prefer an exact match. */
+	user = g_hash_table_lookup(users_table, name);
+	if (user) {
+		ret = get_ksmbd_user(user);
+		goto out;
+	}
 	g_hash_table_iter_init(&iter, users_table);
 	while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&user)) {
 		if (ksmbd_name_compare(user->name, name))
@@ -216,6 +222,7 @@ struct ksmbd_user *usm_lookup_user_casefold(const char *name)
 		ret = get_ksmbd_user(user);
 		break;
 	}
+out:
 	g_rw_lock_reader_unlock(&users_table_lock);
 	return ret;
 }
