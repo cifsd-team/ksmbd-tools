@@ -423,8 +423,10 @@ static void add_users_map(struct ksmbd_share *share,
 			continue;
 		}
 
-		if (g_hash_table_lookup(share->maps[map], user->name))
+		if (g_hash_table_lookup(share->maps[map], user->name)) {
+			put_ksmbd_user(user);
 			continue;
+		}
 
 		g_hash_table_insert(share->maps[map], user->name, user);
 	}
