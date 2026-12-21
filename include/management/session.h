@@ -31,11 +31,12 @@ struct ksmbd_session {
 
 struct ksmbd_tree_conn;
 
-int sm_check_sessions_capacity(unsigned long long id);
-
-int sm_handle_tree_connect(unsigned long long id,
-			   struct ksmbd_user *user,
-			   struct ksmbd_tree_conn *tree_conn);
+int sm_reserve_session(unsigned long long id,
+		       struct ksmbd_user *user,
+		       struct ksmbd_session **session);
+void sm_release_session(struct ksmbd_session *sess);
+void sm_bind_tree_conn(struct ksmbd_session *sess,
+		       struct ksmbd_tree_conn *tree_conn);
 int sm_handle_tree_disconnect(unsigned long long sess_id,
 			      unsigned long long tree_conn_id);
 unsigned int sm_session_count(void);

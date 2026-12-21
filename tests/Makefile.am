@@ -1,5 +1,5 @@
 AM_CFLAGS = -I$(top_srcdir)/include $(GLIB_CFLAGS)
-check_PROGRAMS = quota-test rpc-test
+check_PROGRAMS = quota-test rpc-test session-test
 if HAVE_LIBKRB5
 check_PROGRAMS += spnego-test
 endif
@@ -9,6 +9,8 @@ quota_test_LDADD = $(GLIB_LIBS)
 quota_test_LDFLAGS = -Wl,--wrap=open,--wrap=open64,--wrap=close,--wrap=fstat,--wrap=fstat64,--wrap=__fxstat,--wrap=__fxstat64,--wrap=fstatfs,--wrap=fstatfs64,--wrap=syscall,--wrap=ioctl
 rpc_test_SOURCES = rpc.c
 rpc_test_LDADD = $(top_builddir)/mountd/libmountd.a $(GLIB_LIBS)
+session_test_SOURCES = session.c ../tools/management/session.c ../tools/management/tree_conn.c
+session_test_LDADD = $(GLIB_LIBS)
 spnego_test_SOURCES = spnego.c ../tools/management/spnego.c ../tools/asn1.c
 spnego_test_CPPFLAGS = -I$(top_srcdir)/tools/management
 spnego_test_LDADD = $(GLIB_LIBS)

@@ -10,6 +10,16 @@ quota_test = executable(
 )
 test('quota', quota_test)
 
+session_test = executable(
+  'session-test',
+  'session.c',
+  '../tools/management/session.c',
+  '../tools/management/tree_conn.c',
+  include_directories: include_dirs,
+  dependencies: glib_dep,
+)
+test('session', session_test, args: '--tap', protocol: 'tap')
+
 if krb5_dep.found()
   spnego_test = executable(
     'spnego-test',
