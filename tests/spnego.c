@@ -8,10 +8,13 @@
 #include <management/spnego.h>
 #include "spnego_mech.h"
 
+#define NR_ROUNDS	1000
+
 struct smbconf_global global_conf;
 int log_level = -1;
 
 static int authen_calls;
+static int authen_result;
 static unsigned int ap_req_len;
 static char ap_req[8];
 
@@ -29,11 +32,17 @@ static int fake_handle_authen(struct spnego_mech_ctx *mech_ctx,
 			      struct ksmbd_spnego_auth_out *auth_out,
 			      spnego_encode_t encode)
 {
+	static int in_use;
+
+	/* Give another worker a chance to enter with the same context. */
+	g_assert_true(g_atomic_int_compare_and_exchange(&in_use, 0, 1));
+	g_thread_yield();
 	authen_calls++;
 	g_assert_cmpuint(in_len, <=, sizeof(ap_req));
 	ap_req_len = in_len;
 	memcpy(ap_req, in_blob, in_len);
-	return 0;
+	g_atomic_int_set(&in_use, 0);
+	return authen_result;
 }
 
 struct spnego_mech_operations spnego_krb5_operations = {
@@ -89,6 +98,30 @@ static void test_valid_token(void)
 	g_assert_cmpmem(ap_req, ap_req_len, "\xaa\xbb", 2);
 }
 
+static gpointer authen_thread(gpointer data)
+{
+	int i;
+
+	for (i = 0; i < NR_ROUNDS; i++)
+		g_assert_cmpint(authen(valid, sizeof(valid)), ==, -EPERM);
+	return NULL;
+}
+
+static void test_parallel_authen(void)
+{
+	GThread *threads[4];
+	unsigned int i;
+
+	authen_calls = 0;
+	authen_result = -EINVAL;
+	for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		threads[i] = g_thread_new("authen", authen_thread, NULL);
+	for (i = 0; i < G_N_ELEMENTS(threads); i++)
+		g_thread_join(threads[i]);
+	authen_result = 0;
+	g_assert_cmpuint(authen_calls, ==, G_N_ELEMENTS(threads) * NR_ROUNDS);
+}
+
 static void test_empty_inner_oid(void)
 {
 	authen_calls = 0;
@@ -120,6 +153,7 @@ int main(int argc, char **argv)
 	g_test_init(&argc, &argv, NULL);
 	spnego_init();
 	g_test_add_func("/spnego/valid-token", test_valid_token);
+	g_test_add_func("/spnego/parallel-authen", test_parallel_authen);
 	g_test_add_func("/spnego/empty-inner-oid", test_empty_inner_oid);
 	g_test_add_func("/spnego/indefinite-length", test_indefinite_length);
 	g_test_add_func("/spnego/truncated-token", test_truncated_token);

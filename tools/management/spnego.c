@@ -58,10 +58,14 @@ void spnego_init(void)
 		mech_ctx->params.krb5.keytab_name =
 			g_strdup(global_conf.krb5_keytab_file);
 
-	for (i = 0; i < SPNEGO_MAX_MECHS; i++)
-		if (mech_ctxs[i].ops->setup &&
-		    mech_ctxs[i].ops->setup(&mech_ctxs[i]))
+	/* Workers may still be authenticating during a config reload. */
+	for (i = 0; i < SPNEGO_MAX_MECHS; i++) {
+		mech_ctx = &mech_ctxs[i];
+		g_mutex_lock(&mech_ctx->lock);
+		if (mech_ctx->ops->setup && mech_ctx->ops->setup(mech_ctx))
 			abort();
+		g_mutex_unlock(&mech_ctx->lock);
+	}
 }
 
 void spnego_destroy(void)
@@ -314,8 +318,7 @@ int spnego_handle_authen_request(struct ksmbd_spnego_authen_request *req,
 {
 	struct spnego_mech_ctx *mech_ctx;
 	unsigned char *mech_token;
-	int token_len, mech_type;
-	int retval = 0;
+	int token_len, mech_type, retval;
 
 	if (decode_negTokenInit(req->spnego_blob, (int)req->spnego_blob_len,
 				&mech_type, &mech_token, &token_len)) {
@@ -325,18 +328,18 @@ int spnego_handle_authen_request(struct ksmbd_spnego_authen_request *req,
 
 	mech_ctx = get_mech(mech_type);
 	if (!mech_ctx) {
-		retval = -ENOTSUP;
 		pr_info("No support for Kerberos 5\n");
-		goto out;
+		return -ENOTSUP;
 	}
 
-	if (mech_ctx->ops->handle_authen(mech_ctx,
-				mech_token, token_len,
-				auth_out, encode_negTokenTarg)) {
-		retval = -EPERM;
+	/* Only one worker at a time may use the mechanism's krb5_context. */
+	g_mutex_lock(&mech_ctx->lock);
+	retval = mech_ctx->ops->handle_authen(mech_ctx, mech_token, token_len,
+					      auth_out, encode_negTokenTarg);
+	g_mutex_unlock(&mech_ctx->lock);
+	if (retval) {
 		pr_info("Error authenticating\n");
-		goto out;
+		return -EPERM;
 	}
-out:
-	return retval;
+	return 0;
 }

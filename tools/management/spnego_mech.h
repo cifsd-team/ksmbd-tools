@@ -8,6 +8,8 @@
 #ifndef _SPNEGO_MECH_H_
 #define _SPNEGO_MECH_H_
 
+#include <glib.h>
+
 enum {
 	SPNEGO_MECH_MSKRB5	= 0,
 	SPNEGO_MECH_KRB5,
@@ -30,6 +32,7 @@ struct spnego_mech_operations {
 };
 
 struct spnego_mech_ctx {
+	GMutex			lock;
 	const unsigned long	*oid;
 	int			oid_len;
 	void			*private;
