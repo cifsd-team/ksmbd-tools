@@ -178,7 +178,7 @@ out_err:
 	return retval;
 }
 
-static int handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
+static int __handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
 			char *in_blob, unsigned int in_len,
 			struct ksmbd_spnego_auth_out *auth_out,
 			spnego_encode_t spnego_encode)
@@ -335,6 +335,25 @@ out_free_key:
 out_free_con_auth:
 	krb5_free_ticket(krb5_ctx->context, ticket);
 	krb5_auth_con_free(krb5_ctx->context, auth_context);
+	return retval;
+}
+
+/*
+ * Requests are handled by several worker threads, but a krb5_context must not
+ * be used by more than one thread at a time.
+ */
+static int handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
+			char *in_blob, unsigned int in_len,
+			struct ksmbd_spnego_auth_out *auth_out,
+			spnego_encode_t spnego_encode)
+{
+	static GMutex lock;
+	int retval;
+
+	g_mutex_lock(&lock);
+	retval = __handle_krb5_authen(mech_ctx, in_blob, in_len, auth_out,
+				      spnego_encode);
+	g_mutex_unlock(&lock);
 	return retval;
 }
 
