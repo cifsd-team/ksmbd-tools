@@ -233,6 +233,21 @@ static int __handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
 		goto out_free_con_auth;
 	}
 
+	/* The subkey is optional. Without one, the ticket's key is used. */
+	if (!session_key) {
+		krb_retval = krb5_auth_con_getkey(krb5_ctx->context,
+					auth_context, &session_key);
+		if (krb_retval) {
+			pr_krb5_err(krb5_ctx->context, krb_retval,
+					"while reading ticket key\n");
+			goto out_free_con_auth;
+		}
+		if (!session_key) {
+			pr_err("No session key\n");
+			goto out_free_con_auth;
+		}
+	}
+
 	krb_retval = krb5_mk_rep(krb5_ctx->context, auth_context, &ap_rep);
 	if (krb_retval) {
 		pr_krb5_err(krb5_ctx->context, krb_retval,
