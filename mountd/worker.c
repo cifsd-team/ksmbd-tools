@@ -111,6 +111,7 @@ static int spnego_authen_request(struct ksmbd_ipc_msg *msg)
 	struct ksmbd_spnego_authen_request *req;
 	struct ksmbd_spnego_authen_response *resp;
 	struct ksmbd_ipc_msg *resp_msg = NULL;
+	struct ksmbd_ipc_msg *full_resp_msg;
 	struct ksmbd_spnego_auth_out auth_out;
 	struct ksmbd_login_request login_req;
 	int retval = 0;
@@ -135,22 +136,9 @@ static int spnego_authen_request(struct ksmbd_ipc_msg *msg)
 		goto out;
 	}
 
-	ipc_msg_free(resp_msg);
-	resp_msg = ipc_msg_alloc(sizeof(*resp) +
-			auth_out.key_len + auth_out.blob_len);
-	if (!resp_msg) {
-		retval = -ENOMEM;
-		goto out_free_auth;
-	}
-
-	resp_msg->type = KSMBD_EVENT_SPNEGO_AUTHEN_RESPONSE;
-	resp = (struct ksmbd_spnego_authen_response *)resp_msg->payload;
-	resp->handle = req->handle;
-	resp->login_response.status = KSMBD_USER_FLAG_INVALID;
-
 	/* login */
 	login_req.handle = req->handle;
-	if (g_strlcpy(login_req.account, auth_out.user_name,
+	if (g_strlcpy((char *)login_req.account, auth_out.user_name,
 			sizeof(login_req.account)) >=
 	    sizeof(login_req.account)) {
 		pr_err("Kerberos user name is too long\n");
@@ -161,6 +149,20 @@ static int spnego_authen_request(struct ksmbd_ipc_msg *msg)
 		pr_info("Unable to login user `%s'\n", login_req.account);
 		goto out_free_auth;
 	}
+
+	/* Only successful logins need space for the key and SPNEGO blob. */
+	full_resp_msg = ipc_msg_alloc(sizeof(*resp) +
+			auth_out.key_len + auth_out.blob_len);
+	if (!full_resp_msg) {
+		resp->login_response.status = KSMBD_USER_FLAG_INVALID;
+		retval = -ENOMEM;
+		goto out_free_auth;
+	}
+	full_resp_msg->type = resp_msg->type;
+	memcpy(full_resp_msg->payload, resp, sizeof(*resp));
+	ipc_msg_free(resp_msg);
+	resp_msg = full_resp_msg;
+	resp = (struct ksmbd_spnego_authen_response *)resp_msg->payload;
 
 	resp->session_key_len = auth_out.key_len;
 	memcpy(resp->payload, auth_out.sess_key, auth_out.key_len);
