@@ -226,6 +226,8 @@ Default: \fBkerberos service name = \fR
 \fBkerberos support\fR (G)
 Support for Kerberos 5 authentication.
 For the parameter to take effect, \fBksmbd.mountd\fR must be built against Kerberos 5.
+Only clients in the realm of the service principal can log in.
+\fBksmbd.mountd\fR looks up the local account using the client name without the realm.
 
 Default: \fBkerberos support = no\fR
 .TP

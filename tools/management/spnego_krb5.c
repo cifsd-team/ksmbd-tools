@@ -266,6 +266,14 @@ static int handle_krb5_authen(struct spnego_mech_ctx *mech_ctx,
 	client = authenti->client;
 #endif /* HAVE_KRB5_AUTHENTICATOR_CLIENT */
 
+	/* Only clients in the service realm can use unqualified local names. */
+	if (!krb5_realm_compare(krb5_ctx->context, client,
+				krb5_ctx->creds.client)) {
+		pr_info("Kerberos client and service realms differ\n");
+		retval = -EPERM;
+		goto out_free_client;
+	}
+
 	krb_retval = krb5_unparse_name_flags(krb5_ctx->context,
 				client,
 				KRB5_PRINCIPAL_UNPARSE_NO_REALM, &client_name);
