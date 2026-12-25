@@ -150,8 +150,12 @@ static int spnego_authen_request(struct ksmbd_ipc_msg *msg)
 
 	/* login */
 	login_req.handle = req->handle;
-	strncpy(login_req.account, auth_out.user_name,
-			sizeof(login_req.account));
+	if (g_strlcpy(login_req.account, auth_out.user_name,
+			sizeof(login_req.account)) >=
+	    sizeof(login_req.account)) {
+		pr_err("Kerberos user name is too long\n");
+		goto out_free_auth;
+	}
 	usm_handle_login_request(&login_req, &resp->login_response);
 	if (!(resp->login_response.status & KSMBD_USER_FLAG_OK)) {
 		pr_info("Unable to login user `%s'\n", login_req.account);
