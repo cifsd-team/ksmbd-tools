@@ -644,13 +644,9 @@ static void ignore_group_kv(struct smbconf_group *group)
 	char *k, *v;
 	GHashTableIter iter;
 
-	if (!g_hash_table_size(group->kv))
-		return;
-
-	pr_debug("Ignored key-values in group `%s'\n", group->name);
-
 	ghash_for_each_steal(k, v, group->kv, iter) {
-		pr_debug("... `%s = %s'\n", k, v);
+		pr_info("Ignored parameter `%s = %s' in section `%s'\n",
+			k, v, group->name);
 
 		g_free(k);
 		g_free(v);

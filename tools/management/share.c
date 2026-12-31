@@ -840,6 +840,8 @@ int shm_add_new_share(struct smbconf_group *group)
 		if (test_share_flag(share, KSMBD_SHARE_FLAG_PIPE))
 			ret = -EINVAL;
 		kill_ksmbd_share(share);
+		/* Do not report the unprocessed parameters as ignored. */
+		g_hash_table_remove_all(group->kv);
 		return ret;
 	}
 

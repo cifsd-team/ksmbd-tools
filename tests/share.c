@@ -2,6 +2,7 @@
 #include "tools.h"
 
 #include <string.h>
+#include <unistd.h>
 #include <glib.h>
 #include <linux/ksmbd_server.h>
 #include "config_parser.h"
@@ -12,8 +13,17 @@ int log_level = -1;
 int ksmbd_health_status;
 tool_main_fn *tool_main;
 
+/* Messages logged while log_level is raised, for tests to check. */
+static GString *log_output;
+
 void __pr_log(int level, const char *fmt, ...)
 {
+	va_list args;
+
+	va_start(args, fmt);
+	if (log_output)
+		g_string_append_vprintf(log_output, fmt, args);
+	va_end(args);
 }
 
 const char *get_tool_name(void)
@@ -160,6 +170,53 @@ static void test_root_dir(void)
 	check_path("/run/ksmbd/", "srv", "/run/ksmbd/srv");
 }
 
+static char *parse_conf(const char *contents)
+{
+	g_autofree char *path = NULL;
+	int fd;
+
+	fd = g_file_open_tmp("share-test-XXXXXX", &path, NULL);
+	g_assert_cmpint(fd, >=, 0);
+	close(fd);
+	g_assert_true(g_file_set_contents(path, contents, -1, NULL));
+
+	usm_init();
+	shm_init();
+	log_output = g_string_new(NULL);
+	log_level = PR_INFO;
+	g_assert_cmpint(cp_parse_smbconf(path), ==, 0);
+	log_level = -1;
+	shm_destroy();
+	usm_destroy();
+	unlink(path);
+
+	g_clear_pointer(&global_conf.guest_account, g_free);
+	g_clear_pointer(&global_conf.netbios_name, g_free);
+	g_clear_pointer(&global_conf.server_string, g_free);
+	g_clear_pointer(&global_conf.work_group, g_free);
+	return g_string_free(g_steal_pointer(&log_output), FALSE);
+}
+
+static void test_ignored_parameters(void)
+{
+	g_autofree char *good = NULL, *unknown = NULL, *invalid = NULL;
+
+	good = parse_conf("[global]\n\tworkgroup = X\n\tread only = no\n"
+			  "[s]\n\tpath = /srv\n\tbrowseable = no\n");
+	g_assert_cmpstr(good, ==, "");
+
+	unknown = parse_conf("[global]\n\tlog file = /x\n"
+			     "[s]\n\tpath = /srv\n\tbrowsable = no\n");
+	g_assert_nonnull(strstr(unknown, "`log file = /x' in section `global'"));
+	g_assert_nonnull(strstr(unknown, "`browsable = no' in section `s'"));
+	g_assert_null(strstr(unknown, "path"));
+
+	/* Only the actual error is reported for an invalid share. */
+	invalid = parse_conf("[s]\n\tforce group = no:such\n\toplocks = no\n");
+	g_assert_nonnull(strstr(invalid, "Invalid new share"));
+	g_assert_null(strstr(invalid, "Ignored"));
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -171,5 +228,6 @@ int main(int argc, char **argv)
 			     test_remove_listed_user);
 	g_test_add_func("/share/max-connections", test_max_connections);
 	g_test_add_func("/share/root-directory", test_root_dir);
+	g_test_add_func("/share/ignored-parameters", test_ignored_parameters);
 	return g_test_run();
 }
