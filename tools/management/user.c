@@ -477,25 +477,17 @@ int usm_handle_login_request(struct ksmbd_login_request *req,
 	return 0;
 }
 
-int usm_handle_login_request_ext(struct ksmbd_login_request *req,
-			     struct ksmbd_login_response_ext *resp)
+/* The payload of resp must have room for all groups of user. */
+void usm_handle_login_request_ext(struct ksmbd_user *user,
+				  struct ksmbd_login_response_ext *resp)
 {
-	struct ksmbd_user *user;
-
 	resp->ngroups = 0;
 
-	if (req->account[0] == '\0')
-		return 0;
-
-	user = usm_lookup_user(req->account);
-	if (user) {
+	if (user && user->ngroups) {
 		resp->ngroups = user->ngroups;
 		memcpy(resp->____payload, user->sgid,
 			sizeof(gid_t) * user->ngroups);
 	}
-
-	put_ksmbd_user(user);
-	return 0;
 }
 
 int usm_handle_logout_request(gpointer data)
