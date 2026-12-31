@@ -37,21 +37,6 @@ static void kill_ksmbd_user(struct ksmbd_user *user)
 	g_free(user);
 }
 
-int usm_remove_user(struct ksmbd_user *user)
-{
-	int ret = 0;
-
-	if (user->state != KSMBD_USER_STATE_FREEING) {
-		g_rw_lock_writer_lock(&users_table_lock);
-		if (!g_hash_table_remove(users_table, user->name))
-			ret = -EINVAL;
-		g_rw_lock_writer_unlock(&users_table_lock);
-	}
-	if (!ret)
-		kill_ksmbd_user(user);
-	return ret;
-}
-
 struct ksmbd_user *get_ksmbd_user(struct ksmbd_user *user)
 {
 	g_rw_lock_writer_lock(&user->update_lock);
@@ -77,10 +62,29 @@ void put_ksmbd_user(struct ksmbd_user *user)
 	drop = !user->ref_count;
 	g_rw_lock_writer_unlock(&user->update_lock);
 
-	if (!drop)
-		return;
+	/* The table holds a reference, so the user is no longer in it. */
+	if (drop)
+		kill_ksmbd_user(user);
+}
 
-	usm_remove_user(user);
+/*
+ * Take the user out of the table and drop the table's reference. The user is
+ * freed with its last reference, so the caller must hold one of its own.
+ */
+void usm_remove_user(struct ksmbd_user *user)
+{
+	int drop = 0;
+
+	g_rw_lock_writer_lock(&users_table_lock);
+	if (user->state != KSMBD_USER_STATE_FREEING) {
+		user->state = KSMBD_USER_STATE_FREEING;
+		g_hash_table_remove(users_table, user->name);
+		drop = 1;
+	}
+	g_rw_lock_writer_unlock(&users_table_lock);
+
+	if (drop)
+		put_ksmbd_user(user);
 }
 
 void usm_remove_all_users(void)

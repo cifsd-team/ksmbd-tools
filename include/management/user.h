@@ -41,7 +41,7 @@ static inline int test_user_flag(struct ksmbd_user *user, int bit)
 	return user->flags & bit;
 }
 
-int usm_remove_user(struct ksmbd_user *user);
+void usm_remove_user(struct ksmbd_user *user);
 struct ksmbd_user *get_ksmbd_user(struct ksmbd_user *user);
 void put_ksmbd_user(struct ksmbd_user *user);
 
