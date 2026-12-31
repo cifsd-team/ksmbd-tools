@@ -60,48 +60,36 @@ out:
 	return 0;
 }
 
-static int login_response_payload_sz(char *account)
-{
-	int payload_sz;
-	struct ksmbd_user *user;
-
-	if (account[0] == '\0')
-		return 0;
-
-	user = usm_lookup_user(account);
-	if (!user)
-		return 0;
-
-	payload_sz = sizeof(gid_t) * user->ngroups;
-
-	put_ksmbd_user(user);
-	return payload_sz;
-}
-
 static int login_request_ext(struct ksmbd_ipc_msg *msg)
 {
 	struct ksmbd_login_request *req;
 	struct ksmbd_login_response_ext *resp;
 	struct ksmbd_ipc_msg *resp_msg;
-	int payload_sz;
+	struct ksmbd_user *user = NULL;
+	int payload_sz = 0;
 
 	req = (struct ksmbd_login_request *)msg->payload;
 
-	payload_sz = login_response_payload_sz(req->account);
+	/* A reload can replace the user, so size and fill from the same one. */
+	if (VALID_IPC_MSG(msg, struct ksmbd_login_request) &&
+	    req->account[0] != '\0')
+		user = usm_lookup_user(req->account);
+	if (user)
+		payload_sz = sizeof(gid_t) * user->ngroups;
 	resp_msg = ipc_msg_alloc(sizeof(*resp) + payload_sz);
 	if (!resp_msg)
 		goto out;
 
 	resp = (struct ksmbd_login_response_ext *)resp_msg->payload;
 
-	if (VALID_IPC_MSG(msg, struct ksmbd_login_request))
-		usm_handle_login_request_ext(req, resp);
+	usm_handle_login_request_ext(user, resp);
 
 	resp_msg->type = KSMBD_EVENT_LOGIN_RESPONSE_EXT;
 	resp->handle = req->handle;
 
 	ipc_msg_send(resp_msg);
 out:
+	put_ksmbd_user(user);
 	ipc_msg_free(resp_msg);
 	return 0;
 }
