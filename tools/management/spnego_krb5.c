@@ -111,7 +111,7 @@ static int parse_service_full_name(char *service_full_name,
 	*host_name = g_strndup(name, delim - name);
 out:
 	/* we assume the host name is FQDN if it has "." */
-	if (strchr(*host_name, '.'))
+	if (*host_name && strchr(*host_name, '.'))
 		return 0;
 
 	g_free(*service_name);
