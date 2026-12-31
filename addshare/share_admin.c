@@ -34,7 +34,7 @@
  * This must match KSMBD_SHARE_CONF enum 1:1.
  * Each description should be well under 80 characters.
  */
-static const char *__defconf_fmt[KSMBD_SHARE_CONF_MAX] = {
+static const char *__defconf_fmt[] = {
 /*0*/	"; net view and browse list description [%s]",
 	"; directory given access [%s]",
 	"; allow passwordless connections with guest accounts [%s]",
@@ -70,7 +70,10 @@ static const char *__defconf_fmt[KSMBD_SHARE_CONF_MAX] = {
 	"; advertise as apple time machine backup target [%s]",
 	"; allow administrator-created symlinks outside the share [%s]",
 	"; allow or require SMB3 encryption [%s]",
+/*35*/	"; map of linux user ids to btrfs qgroups [%s]",
 };
+
+G_STATIC_ASSERT(G_N_ELEMENTS(__defconf_fmt) == KSMBD_SHARE_CONF_MAX);
 
 static char **__get_options(GHashTable *kv, int is_global)
 {
