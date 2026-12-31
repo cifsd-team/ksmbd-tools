@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "tools.h"
+
+#include <string.h>
+#include <glib.h>
+#include <linux/ksmbd_server.h>
+#include "config_parser.h"
+#include "management/share.h"
+#include "management/user.h"
+
+int log_level = -1;
+int ksmbd_health_status;
+tool_main_fn *tool_main;
+
+void __pr_log(int level, const char *fmt, ...)
+{
+}
+
+const char *get_tool_name(void)
+{
+	return "share-test";
+}
+
+int addshare_main(int argc, char **argv)
+{
+	return 0;
+}
+
+int adduser_main(int argc, char **argv)
+{
+	return 0;
+}
+
+int mountd_main(int argc, char **argv)
+{
+	return 0;
+}
+
+int set_conf_contents(const char *conf, const char *contents)
+{
+	return -EINVAL;
+}
+
+unsigned char *base64_decode(char const *src, size_t *dstlen)
+{
+	return g_base64_decode(src, dstlen);
+}
+
+void gptrarray_printf(GPtrArray *gptrarray, const char *fmt, ...)
+{
+	va_list args;
+
+	va_start(args, fmt);
+	g_ptr_array_add(gptrarray, g_strdup_vprintf(fmt, args));
+	va_end(args);
+}
+
+char **gptrarray_to_strv(GPtrArray *gptrarray)
+{
+	g_ptr_array_add(gptrarray, NULL);
+	return (char **)g_ptr_array_free(gptrarray, 0);
+}
+
+static struct ksmbd_share *add_share(const char *k, const char *v)
+{
+	struct smbconf_group group = {
+		.name = "share",
+		.kv = g_hash_table_new_full(g_str_hash, g_str_equal,
+					    g_free, g_free),
+	};
+	struct ksmbd_share *share;
+
+	g_hash_table_insert(group.kv, g_strdup(k), g_strdup(v));
+	g_assert_cmpint(shm_add_new_share(&group), ==, 0);
+	g_hash_table_destroy(group.kv);
+
+	share = shm_lookup_share("share");
+	g_assert_nonnull(share);
+	return share;
+}
+
+/* A share keeps the users on its lists alive after they are removed. */
+static void test_remove_listed_user(gconstpointer data)
+{
+	enum share_users map = GPOINTER_TO_INT(data);
+	struct ksmbd_share *share;
+	struct ksmbd_user *user;
+
+	usm_init();
+	shm_init();
+	g_assert_cmpint(usm_add_new_user(g_strdup("alice"), g_strdup("cGFzcw==")),
+			==, 0);
+	share = add_share(map == KSMBD_SHARE_READ_LIST_MAP ?
+			  "read list" : "invalid users", "alice");
+
+	user = usm_lookup_user("alice");
+	g_assert_nonnull(user);
+	g_assert_cmpint(user->ref_count, ==, 3);
+
+	usm_remove_user(user);
+	g_assert_null(usm_lookup_user("alice"));
+	g_assert_cmpint(user->ref_count, ==, 2);
+	/* Removing it again must not drop someone else's reference. */
+	usm_remove_user(user);
+	g_assert_cmpint(user->ref_count, ==, 2);
+	put_ksmbd_user(user);
+
+	g_assert_cmpint(shm_lookup_users_map(share, map, "alice"), ==, 0);
+	put_ksmbd_share(share);
+	shm_destroy();
+	usm_destroy();
+}
+
+int main(int argc, char **argv)
+{
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_data_func("/share/remove-user/read-list",
+			     GINT_TO_POINTER(KSMBD_SHARE_READ_LIST_MAP),
+			     test_remove_listed_user);
+	g_test_add_data_func("/share/remove-user/invalid-users",
+			     GINT_TO_POINTER(KSMBD_SHARE_INVALID_USERS_MAP),
+			     test_remove_listed_user);
+	return g_test_run();
+}

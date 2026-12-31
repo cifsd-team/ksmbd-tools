@@ -372,6 +372,7 @@ int command_delete_user(char *pwddb, char *name, char *password)
 
 	pr_info("Deleted user `%s'\n", name);
 out:
+	put_ksmbd_user(user);
 	g_free(pwddb);
 	g_free(name);
 	g_free(password);

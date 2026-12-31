@@ -20,6 +20,21 @@ session_test = executable(
 )
 test('session', session_test, args: '--tap', protocol: 'tap')
 
+share_test = executable(
+  'share-test',
+  'share.c',
+  '../tools/management/share.c',
+  '../tools/management/user.c',
+  '../tools/config_parser.c',
+  include_directories: include_dirs,
+  c_args: [
+    '-DSYSCONFDIR="/nonexistent"',
+    '-DRUNSTATEDIR="/nonexistent"',
+  ],
+  dependencies: glib_dep,
+)
+test('share', share_test, args: '--tap', protocol: 'tap')
+
 if krb5_dep.found()
   spnego_test = executable(
     'spnego-test',
