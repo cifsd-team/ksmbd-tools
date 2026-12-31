@@ -216,10 +216,11 @@ static int worker_init_wait(pid_t pid, sigset_t sigset, int rfd)
 
 static int worker_init(void)
 {
-	sigset_t sigset;
+	sigset_t sigset, waitset;
 	pid_t pid;
 	int fds[2], ret;
 
+	sigemptyset(&waitset);
 	sigemptyset(&sigset);
 	sigaddset(&sigset, SIGIO);
 	sigaddset(&sigset, SIGPIPE);
@@ -261,10 +262,15 @@ static int worker_init(void)
 		goto out;
 
 	for (;;) {
+		/*
+		 * Signals stay blocked outside of the wait, so that one which
+		 * arrives before it still interrupts it. This also keeps them
+		 * blocked in the threads that are started for IPC messages.
+		 */
+		ret = ipc_process_event(&waitset);
+
+		/* The wait does not deliver signals if a message is ready. */
 		pthread_sigmask(SIG_UNBLOCK, &sigset, NULL);
-
-		ret = ipc_process_event();
-
 		pthread_sigmask(SIG_BLOCK, &sigset, NULL);
 
 		if (ret || !(ksmbd_health_status & KSMBD_HEALTH_RUNNING))

@@ -8,6 +8,7 @@
 #include <memory.h>
 #include <glib.h>
 #include <errno.h>
+#include <sys/select.h>
 #include <netlink/netlink.h>
 #include <netlink/msg.h>
 #include <netlink/genl/genl.h>
@@ -215,7 +216,11 @@ static int ipc_ksmbd_starting_up(void)
 	return ret;
 }
 
-int ipc_process_event(void)
+/*
+ * Wait for an IPC message and process it. Signals which the caller has blocked
+ * but which are not in sigmask can interrupt the wait, and only the wait.
+ */
+int ipc_process_event(const sigset_t *sigmask)
 {
 	fd_set rfds;
 	int sk_fd, ret;
@@ -225,7 +230,7 @@ int ipc_process_event(void)
 	sk_fd = nl_socket_get_fd(sk);
 	FD_SET(sk_fd, &rfds);
 
-	if (select(sk_fd + 1, &rfds, NULL, NULL, NULL) < 0) {
+	if (pselect(sk_fd + 1, &rfds, NULL, NULL, NULL, sigmask) < 0) {
 		if (errno != EINTR) {
 			ret = -errno;
 			pr_err("Can't wait on netlink socket: %m\n");

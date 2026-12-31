@@ -8,6 +8,8 @@
 #ifndef __KSMBD_IPC_H__
 #define __KSMBD_IPC_H__
 
+#include <signal.h>
+
 /*
  * Older [prior to 4.9] kernels had max NL recv msg size of 16k.
  * It has been bumped to 32K later on.
@@ -31,7 +33,7 @@ void ipc_msg_free(struct ksmbd_ipc_msg *msg);
 
 int ipc_msg_send(struct ksmbd_ipc_msg *msg);
 
-int ipc_process_event(void);
+int ipc_process_event(const sigset_t *sigmask);
 void ipc_destroy(void);
 void ipc_init(void);
 
