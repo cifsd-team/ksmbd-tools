@@ -1004,10 +1004,13 @@ int shm_handle_share_config_request(struct ksmbd_share *share,
 		       resp->veto_list_sz);
 		config_payload += resp->veto_list_sz + 1;
 	}
+	/* The payload size has room for the slash. */
 	if (global_conf.root_dir)
 		sprintf(config_payload,
-			"%s%s",
+			"%s%s%s",
 			global_conf.root_dir,
+			*share->path == '/' ||
+			g_str_has_suffix(global_conf.root_dir, "/") ? "" : "/",
 			share->path);
 	else
 		sprintf(config_payload, "%s", share->path);

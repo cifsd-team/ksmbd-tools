@@ -318,6 +318,7 @@ Default: \fBrestrict anonymous = 0\fR
 .TP
 \fBroot directory\fR (G)
 Path of the directory prepended to \fBpath\fR of every share.
+A forward slash (\fB/\fR) is added between them if there is none.
 Somewhat similar to \fBchroot\fR(2).
 
 Default: \fBroot directory = \fR

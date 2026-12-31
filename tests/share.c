@@ -131,6 +131,35 @@ static void test_max_connections(void)
 	shm_destroy();
 }
 
+static void check_path(char *root_dir, const char *path, const char *expected)
+{
+	struct ksmbd_share_config_response *resp;
+	struct ksmbd_share *share;
+	int payload_sz;
+
+	shm_init();
+	global_conf.root_dir = root_dir;
+	share = add_share("path", path);
+	payload_sz = shm_share_config_payload_size(share);
+	g_assert_cmpint(payload_sz, >, strlen(expected));
+	resp = g_malloc0(sizeof(*resp) + payload_sz);
+	g_assert_cmpint(shm_handle_share_config_request(share, resp), ==, 0);
+	g_assert_cmpstr((char *)KSMBD_SHARE_CONFIG_VETO_LIST(resp), ==,
+			expected);
+	g_free(resp);
+	put_ksmbd_share(share);
+	shm_destroy();
+	global_conf.root_dir = NULL;
+}
+
+static void test_root_dir(void)
+{
+	check_path(NULL, "/srv", "/srv");
+	check_path("/run/ksmbd", "/srv", "/run/ksmbd/srv");
+	check_path("/run/ksmbd", "srv", "/run/ksmbd/srv");
+	check_path("/run/ksmbd/", "srv", "/run/ksmbd/srv");
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -141,5 +170,6 @@ int main(int argc, char **argv)
 			     GINT_TO_POINTER(KSMBD_SHARE_INVALID_USERS_MAP),
 			     test_remove_listed_user);
 	g_test_add_func("/share/max-connections", test_max_connections);
+	g_test_add_func("/share/root-directory", test_root_dir);
 	return g_test_run();
 }
