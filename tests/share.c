@@ -111,6 +111,26 @@ static void test_remove_listed_user(gconstpointer data)
 	usm_destroy();
 }
 
+static void test_max_connections(void)
+{
+	struct ksmbd_share *share;
+	int i;
+
+	shm_init();
+	share = add_share("max connections", "2");
+	for (i = 0; i < 2; i++)
+		g_assert_cmpint(shm_open_connection(share), ==, 0);
+
+	/* A refused open still has to be closed. */
+	g_assert_cmpint(shm_open_connection(share), !=, 0);
+	shm_close_connection(share);
+
+	shm_close_connection(share);
+	g_assert_cmpint(shm_open_connection(share), ==, 0);
+	put_ksmbd_share(share);
+	shm_destroy();
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -120,5 +140,6 @@ int main(int argc, char **argv)
 	g_test_add_data_func("/share/remove-user/invalid-users",
 			     GINT_TO_POINTER(KSMBD_SHARE_INVALID_USERS_MAP),
 			     test_remove_listed_user);
+	g_test_add_func("/share/max-connections", test_max_connections);
 	return g_test_run();
 }

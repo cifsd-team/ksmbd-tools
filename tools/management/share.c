@@ -927,7 +927,7 @@ int shm_open_connection(struct ksmbd_share *share)
 	g_rw_lock_writer_lock(&share->update_lock);
 	share->num_connections++;
 	if (share->max_connections) {
-		if (share->num_connections >= share->max_connections)
+		if (share->num_connections > share->max_connections)
 			ret = -EINVAL;
 	}
 	g_rw_lock_writer_unlock(&share->update_lock);
