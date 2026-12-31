@@ -35,6 +35,20 @@ share_test = executable(
 )
 test('share', share_test, args: '--tap', protocol: 'tap')
 
+ipc_test = executable(
+  'ipc-test',
+  'ipc.c',
+  '../mountd/ipc.c',
+  include_directories: include_dirs,
+  dependencies: [
+    glib_dep,
+    libnl_dep,
+    pthread_lib,
+  ],
+  link_args: '-Wl,--wrap=nl_socket_get_fd,--wrap=nl_recvmsgs_default',
+)
+test('ipc', ipc_test, args: '--tap', protocol: 'tap')
+
 if krb5_dep.found()
   spnego_test = executable(
     'spnego-test',
