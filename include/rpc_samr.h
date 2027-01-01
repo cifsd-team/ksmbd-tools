@@ -33,6 +33,7 @@ struct connect_handle {
 	struct smb_sid domain_sid;
 	struct ksmbd_user *user;
 	unsigned int rid;
+	struct connect_handle	*next;	/* list of retired handles */
 };
 
 int rpc_samr_read_request(struct ksmbd_rpc_pipe *pipe,
