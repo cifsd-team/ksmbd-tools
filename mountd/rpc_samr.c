@@ -2921,34 +2921,30 @@ void rpc_samr_init(void)
 
 static void samr_ch_retire(unsigned int pipe_id, int match_pipe)
 {
+	struct connect_handle *ch, *next, *list = NULL;
+	GHashTableIter iter;
+
 	if (!ch_table)
 		return;
 
-	for (;;) {
-		struct connect_handle *ch = NULL;
-		GHashTableIter iter;
-		int destroy = 0;
+	g_rw_lock_writer_lock(&ch_table_lock);
+	g_hash_table_iter_init(&iter, ch_table);
+	while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&ch)) {
+		if (match_pipe && ch->pipe_id != pipe_id)
+			continue;
 
-		g_rw_lock_writer_lock(&ch_table_lock);
-		g_hash_table_iter_init(&iter, ch_table);
-		while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&ch)) {
-			if (match_pipe && ch->pipe_id != pipe_id) {
-				ch = NULL;
-				continue;
-			}
-
-			ch->retired = 1;
-			g_hash_table_iter_remove(&iter);
-			if (ch->refcount && !--ch->refcount)
-				destroy = 1;
-			break;
+		ch->retired = 1;
+		g_hash_table_iter_remove(&iter);
+		if (ch->refcount && !--ch->refcount) {
+			ch->next = list;
+			list = ch;
 		}
-		g_rw_lock_writer_unlock(&ch_table_lock);
+	}
+	g_rw_lock_writer_unlock(&ch_table_lock);
 
-		if (!ch)
-			break;
-		if (destroy)
-			samr_ch_destroy(ch);
+	for (ch = list; ch; ch = next) {
+		next = ch->next;
+		samr_ch_destroy(ch);
 	}
 }
 

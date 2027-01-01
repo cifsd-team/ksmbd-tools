@@ -2443,34 +2443,30 @@ int rpc_lsarpc_write_request(struct ksmbd_rpc_pipe *pipe)
 
 static void lsarpc_ph_retire(unsigned int pipe_id, int match_pipe)
 {
+	struct policy_handle *ph, *next, *list = NULL;
+	GHashTableIter iter;
+
 	if (!ph_table)
 		return;
 
-	for (;;) {
-		struct policy_handle *ph = NULL;
-		GHashTableIter iter;
-		int destroy = 0;
+	g_rw_lock_writer_lock(&ph_table_lock);
+	g_hash_table_iter_init(&iter, ph_table);
+	while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&ph)) {
+		if (match_pipe && ph->pipe_id != pipe_id)
+			continue;
 
-		g_rw_lock_writer_lock(&ph_table_lock);
-		g_hash_table_iter_init(&iter, ph_table);
-		while (g_hash_table_iter_next(&iter, NULL, (gpointer *)&ph)) {
-			if (match_pipe && ph->pipe_id != pipe_id) {
-				ph = NULL;
-				continue;
-			}
-
-			ph->retired = 1;
-			g_hash_table_iter_remove(&iter);
-			if (ph->refcount && !--ph->refcount)
-				destroy = 1;
-			break;
+		ph->retired = 1;
+		g_hash_table_iter_remove(&iter);
+		if (ph->refcount && !--ph->refcount) {
+			ph->next = list;
+			list = ph;
 		}
-		g_rw_lock_writer_unlock(&ph_table_lock);
+	}
+	g_rw_lock_writer_unlock(&ph_table_lock);
 
-		if (!ph)
-			break;
-		if (destroy)
-			lsarpc_ph_destroy(ph);
+	for (ph = list; ph; ph = next) {
+		next = ph->next;
+		lsarpc_ph_destroy(ph);
 	}
 }
 

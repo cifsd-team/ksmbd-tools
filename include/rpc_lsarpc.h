@@ -28,6 +28,7 @@ struct policy_handle {
 	unsigned int access_mask;
 	int retired;
 	struct ksmbd_user *user;
+	struct policy_handle	*next;	/* list of retired handles */
 };
 
 struct lsarpc_names_info {
