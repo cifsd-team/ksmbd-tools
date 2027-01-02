@@ -46,6 +46,7 @@ void cp_smbconf_parser_destroy(void);
 
 int cp_parse_smbconf(char *smbconf);
 int cp_parse_pwddb(char *pwddb);
+int cp_check_config(char *pwddb, char *smbconf);
 int cp_parse_subauth(void);
 int cp_parse_lock(void);
 

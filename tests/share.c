@@ -328,6 +328,44 @@ static void test_guest_account(void)
 	usm_destroy();
 }
 
+static void test_check_config(void)
+{
+	static const struct {
+		const char *pwddb, *smbconf;
+		int ret;
+	} tests[] = {
+		{ "alice:cGFzcw==\n", "[s]\n\tpath = /srv\n", 0 },
+		{ "", "", 0 },
+		{ NULL, "[s]\n", 0 },
+		{ "alice\n", "[s]\n", -EINVAL },
+		{ "", "[s]\n\toops\n", -EINVAL },
+		{ "", NULL, -ENOENT },
+	};
+	g_autofree char *dir = g_dir_make_tmp("share-test-XXXXXX", NULL);
+	g_autofree char *pwddb = g_build_filename(dir, "pwddb", NULL);
+	g_autofree char *smbconf = g_build_filename(dir, "conf", NULL);
+	int i;
+
+	usm_init();
+	for (i = 0; i < G_N_ELEMENTS(tests); i++) {
+		if (tests[i].pwddb)
+			g_assert_true(g_file_set_contents(pwddb, tests[i].pwddb,
+							  -1, NULL));
+		if (tests[i].smbconf)
+			g_assert_true(g_file_set_contents(smbconf,
+							  tests[i].smbconf,
+							  -1, NULL));
+		g_assert_cmpint(cp_check_config(pwddb, smbconf), ==,
+				tests[i].ret);
+		g_assert_null(parser.groups);
+		g_assert_null(usm_lookup_user("alice"));
+		unlink(pwddb);
+		unlink(smbconf);
+	}
+	usm_destroy();
+	rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -344,5 +382,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/share/option-names", test_option_names);
 	g_test_add_func("/share/guest-account", test_guest_account);
 	g_test_add_func("/share/write-access", test_write_access);
+	g_test_add_func("/share/check-config", test_check_config);
 	return g_test_run();
 }

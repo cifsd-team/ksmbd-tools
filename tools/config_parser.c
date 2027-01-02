@@ -819,18 +819,22 @@ static void add_user_password(const char *entry)
 	name = pwd = NULL;
 }
 
-static int process_pwddb_entry(char *entry)
+static int check_pwddb_entry(char *entry)
 {
-	if (cp_pwddb_eol(entry))
+	if (cp_pwddb_eol(entry) || is_a_user_password(entry))
 		return 0;
-
-	if (is_a_user_password(entry)) {
-		add_user_password(entry);
-		return 0;
-	}
 
 	pr_err("Invalid pwddb entry `%s'\n", entry);
 	return -EINVAL;
+}
+
+static int process_pwddb_entry(char *entry)
+{
+	int ret = check_pwddb_entry(entry);
+
+	if (!ret && !cp_pwddb_eol(entry))
+		add_user_password(entry);
+	return ret;
 }
 
 int cp_parse_pwddb(char *pwddb)
@@ -845,6 +849,25 @@ int cp_parse_pwddb(char *pwddb)
 			pr_info("No user database\n");
 		}
 	}
+	return ret;
+}
+
+/* Check that the files can be parsed, without changing users or shares. */
+int cp_check_config(char *pwddb, char *smbconf)
+{
+	int ret;
+
+	ret = __mmap_parse_file(pwddb, check_pwddb_entry);
+	if (ret && ret != -ENOENT) {
+		pr_err("Can't parse `%s'\n", pwddb);
+		return ret;
+	}
+
+	cp_smbconf_parser_init();
+	ret = __mmap_parse_file(smbconf, process_smbconf_entry);
+	cp_smbconf_parser_destroy();
+	if (ret)
+		pr_err("Can't parse `%s'\n", smbconf);
 	return ret;
 }
 
