@@ -170,7 +170,8 @@ static void test_root_dir(void)
 	check_path("/run/ksmbd/", "srv", "/run/ksmbd/srv");
 }
 
-static char *parse_conf(const char *contents)
+static char *parse_conf_check(const char *contents, void (*check)(int data),
+			      int data)
 {
 	g_autofree char *path = NULL;
 	int fd;
@@ -186,6 +187,8 @@ static char *parse_conf(const char *contents)
 	log_level = PR_INFO;
 	g_assert_cmpint(cp_parse_smbconf(path), ==, 0);
 	log_level = -1;
+	if (check)
+		check(data);
 	shm_destroy();
 	usm_destroy();
 	unlink(path);
@@ -195,6 +198,55 @@ static char *parse_conf(const char *contents)
 	g_clear_pointer(&global_conf.server_string, g_free);
 	g_clear_pointer(&global_conf.work_group, g_free);
 	return g_string_free(g_steal_pointer(&log_output), FALSE);
+}
+
+static char *parse_conf(const char *contents)
+{
+	return parse_conf_check(contents, NULL, 0);
+}
+
+static void check_write_access(int writable)
+{
+	struct ksmbd_share *share = shm_lookup_share("s");
+
+	g_assert_nonnull(share);
+	g_assert_cmpint(!!test_share_flag(share, KSMBD_SHARE_FLAG_WRITEABLE),
+			==, writable);
+	g_assert_cmpint(!!test_share_flag(share, KSMBD_SHARE_FLAG_READONLY),
+			==, !writable);
+	put_ksmbd_share(share);
+}
+
+static void test_write_access(void)
+{
+	static const struct {
+		const char *global, *share;
+		int writable;
+	} tests[] = {
+		/* The share has precedence, whichever name is used. */
+		{ "read only = no", "writable = no", 0 },
+		{ "read only = no", "write ok = no", 0 },
+		{ "read only = yes", "writeable = yes", 1 },
+		{ "writable = yes", "write ok = no", 0 },
+		{ "writable = yes", "read only = yes", 0 },
+		/* Otherwise the defaults apply, with their own precedence. */
+		{ "read only = no", "", 1 },
+		{ "write ok = no\n\twritable = yes", "", 1 },
+		{ "read only = yes\n\twritable = yes", "", 0 },
+		{ "", "read only = no\n\twritable = no", 1 },
+	};
+	int i;
+
+	for (i = 0; i < G_N_ELEMENTS(tests); i++) {
+		g_autofree char *conf = g_strdup_printf(
+			"[global]\n\t%s\n[s]\n\tpath = /srv\n\t%s\n",
+			tests[i].global, tests[i].share);
+		g_autofree char *log = NULL;
+
+		g_test_message("`%s'", conf);
+		log = parse_conf_check(conf, check_write_access,
+				       tests[i].writable);
+	}
 }
 
 static void test_ignored_parameters(void)
@@ -291,5 +343,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/share/trailing-blanks", test_trailing_blanks);
 	g_test_add_func("/share/option-names", test_option_names);
 	g_test_add_func("/share/guest-account", test_guest_account);
+	g_test_add_func("/share/write-access", test_write_access);
 	return g_test_run();
 }

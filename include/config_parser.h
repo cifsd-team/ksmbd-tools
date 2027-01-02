@@ -13,6 +13,8 @@
 struct smbconf_group {
 	char			*name;
 	GHashTable		*kv;
+	/* Has its own `read only' or one of its inverted synonyms */
+	int			has_write_access;
 };
 
 struct smbconf_parser {

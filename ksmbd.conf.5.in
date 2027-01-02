@@ -307,6 +307,7 @@ Default: \fBread list = \fR
 Users are allowed read-only access to the share.
 With \fBread only = no\fR, the effect is the same as with \fBwritable = yes\fR.
 The parameter has precedence over \fBwritable\fR, \fBwriteable\fR, and \fBwrite ok\fR.
+If a share is given any of these four, defaults for them in the \fBglobal\fR section do not apply to it.
 
 Default: \fBread only = ; yes\fR
 .TP

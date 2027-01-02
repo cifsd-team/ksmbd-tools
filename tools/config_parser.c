@@ -155,7 +155,7 @@ static void add_group(const char *entry)
 		return;
 	}
 
-	g = g_malloc(sizeof(struct smbconf_group));
+	g = g_malloc0(sizeof(struct smbconf_group));
 	g->name = name;
 	g->kv = g_hash_table_new_full((GHashFunc)key_hash,
 				      (GEqualFunc)key_equal,
@@ -606,13 +606,32 @@ static void add_group_global_conf(void)
 	add_group_key_value("smb2 leases = yes");
 }
 
+static int is_write_access_conf(enum KSMBD_SHARE_CONF c)
+{
+	return c == KSMBD_SHARE_CONF_READ_ONLY ||
+	       c == KSMBD_SHARE_CONF_WRITABLE ||
+	       c == KSMBD_SHARE_CONF_WRITEABLE ||
+	       c == KSMBD_SHARE_CONF_WRITE_OK;
+}
+
 static void steal_global_share_conf_kv(GHashTable *kv)
 {
 	enum KSMBD_SHARE_CONF c;
+	struct smbconf_group *g;
+	GHashTableIter iter;
+
+	/*
+	 * These affect the same feature, so a share which has one of them must
+	 * not get the default of another. Check before any default is added.
+	 */
+	ghash_for_each(g, parser.groups, iter)
+		for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++)
+			if (is_write_access_conf(c) &&
+			    g_hash_table_lookup(g->kv, KSMBD_SHARE_CONF[c]))
+				g->has_write_access = 1;
 
 	for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++) {
 		g_autofree char *k = NULL, *v = NULL, *entry = NULL;
-		GHashTableIter iter;
 
 		if (KSMBD_SHARE_CONF_IS_BROKEN(c))
 			continue;
@@ -626,6 +645,9 @@ static void steal_global_share_conf_kv(GHashTable *kv)
 
 		ghash_for_each(parser.current, parser.groups, iter) {
 			if (parser.current == parser.global)
+				continue;
+			if (parser.current->has_write_access &&
+			    is_write_access_conf(c))
 				continue;
 
 			add_group_key_value(entry);
