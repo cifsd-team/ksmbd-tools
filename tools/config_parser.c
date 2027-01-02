@@ -1011,12 +1011,17 @@ void cp_parse_external_smbconf_group(char *name, char **options)
 			continue;
 
 		if (is_a_key_value(option)) {
+			const char *delim = strchr(option, '=');
+			g_autofree char *k =
+				g_strndup(option,
+					  cp_rtrim(option, delim - 1) + 1 -
+					  option);
 			enum KSMBD_SHARE_CONF c;
 
 			for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++)
 				if ((!is_global ||
 				     !KSMBD_SHARE_CONF_IS_GLOBAL(c)) &&
-				    shm_share_config(option, c))
+				    shm_share_config(k, c))
 					break;
 
 			if (c < KSMBD_SHARE_CONF_MAX) {

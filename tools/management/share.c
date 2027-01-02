@@ -152,7 +152,7 @@ out:
 int shm_share_config(const char *k, enum KSMBD_SHARE_CONF c)
 {
 	return !KSMBD_SHARE_CONF_IS_BROKEN(c) &&
-	       !cp_key_cmp(k, KSMBD_SHARE_CONF[c]);
+	       !g_ascii_strcasecmp(k, KSMBD_SHARE_CONF[c]);
 }
 
 static void free_hosts_map(GHashTable *map)

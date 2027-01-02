@@ -233,6 +233,23 @@ static void test_trailing_blanks(void)
 	cp_smbconf_parser_destroy();
 }
 
+static void test_option_names(void)
+{
+	g_auto(GStrv) good = g_strsplit("comment = x|path = /srv", "|", -1);
+	g_auto(GStrv) bad = g_strsplit("comments = y|PATH \t= /new|pat = /z",
+				       "|", -1);
+	GHashTable *kv;
+
+	cp_smbconf_parser_init();
+	cp_parse_external_smbconf_group("s", good);
+	cp_parse_external_smbconf_group("s", bad);
+	kv = parser.current->kv;
+	g_assert_cmpstr(g_hash_table_lookup(kv, "comment"), ==, "x");
+	g_assert_cmpstr(g_hash_table_lookup(kv, "path"), ==, "/new");
+	g_assert_cmpint(g_hash_table_size(kv), ==, 2);
+	cp_smbconf_parser_destroy();
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -246,5 +263,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/share/root-directory", test_root_dir);
 	g_test_add_func("/share/ignored-parameters", test_ignored_parameters);
 	g_test_add_func("/share/trailing-blanks", test_trailing_blanks);
+	g_test_add_func("/share/option-names", test_option_names);
 	return g_test_run();
 }
