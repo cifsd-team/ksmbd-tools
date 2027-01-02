@@ -710,6 +710,8 @@ int command_delete_share(char *smbconf, char *name, char **options)
 		return command_update_share(smbconf, name, options);
 	}
 
+	if (g == parser.ipc)
+		parser.ipc = NULL;
 	g_hash_table_remove(parser.groups, name);
 
 	contents = get_conf_contents();

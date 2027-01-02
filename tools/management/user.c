@@ -334,7 +334,12 @@ int usm_add_new_user(char *name, char *pwd)
 int usm_add_guest_account(char *name)
 {
 	int ret;
+	int is_implicit;
 	struct ksmbd_user *user;
+
+	user = usm_lookup_user(name);
+	is_implicit = !user || user->is_implicit;
+	put_ksmbd_user(user);
 
 	ret = usm_add_new_user(g_strdup(name), g_strdup("NULL"));
 	if (ret)
@@ -345,6 +350,7 @@ int usm_add_guest_account(char *name)
 		ret = -EINVAL;
 	} else {
 		set_user_flag(user, KSMBD_USER_FLAG_GUEST_ACCOUNT);
+		user->is_implicit = is_implicit;
 		put_ksmbd_user(user);
 	}
 	return ret;

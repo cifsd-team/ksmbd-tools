@@ -152,7 +152,7 @@ out:
 int shm_share_config(const char *k, enum KSMBD_SHARE_CONF c)
 {
 	return !KSMBD_SHARE_CONF_IS_BROKEN(c) &&
-	       !cp_key_cmp(k, KSMBD_SHARE_CONF[c]);
+	       !g_ascii_strcasecmp(k, KSMBD_SHARE_CONF[c]);
 }
 
 static void free_hosts_map(GHashTable *map)
@@ -840,6 +840,8 @@ int shm_add_new_share(struct smbconf_group *group)
 		if (test_share_flag(share, KSMBD_SHARE_FLAG_PIPE))
 			ret = -EINVAL;
 		kill_ksmbd_share(share);
+		/* Do not report the unprocessed parameters as ignored. */
+		g_hash_table_remove_all(group->kv);
 		return ret;
 	}
 
@@ -1004,10 +1006,13 @@ int shm_handle_share_config_request(struct ksmbd_share *share,
 		       resp->veto_list_sz);
 		config_payload += resp->veto_list_sz + 1;
 	}
+	/* The payload size has room for the slash. */
 	if (global_conf.root_dir)
 		sprintf(config_payload,
-			"%s%s",
+			"%s%s%s",
 			global_conf.root_dir,
+			*share->path == '/' ||
+			g_str_has_suffix(global_conf.root_dir, "/") ? "" : "/",
 			share->path);
 	else
 		sprintf(config_payload, "%s", share->path);

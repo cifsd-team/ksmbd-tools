@@ -275,6 +275,13 @@ int load_config(char *pwddb, char *smbconf)
 {
 	int ret;
 
+	/* Keep the current users and shares if the new files are broken. */
+	if (TOOL_IS_MOUNTD) {
+		ret = cp_check_config(pwddb, smbconf);
+		if (ret)
+			return ret;
+	}
+
 	usm_init();
 
 	if (TOOL_IS_MOUNTD)

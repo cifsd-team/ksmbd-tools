@@ -279,11 +279,12 @@ static int worker_init(void)
 		if (ksmbd_health_status & KSMBD_SHOULD_RELOAD_CONFIG) {
 			ret = load_config(global_conf.pwddb,
 					  global_conf.smbconf);
-			if (!ret) {
+			if (!ret)
 				pr_info("Reloaded config\n");
-				ksmbd_health_status &=
-					~KSMBD_SHOULD_RELOAD_CONFIG;
-			}
+			else
+				pr_err("Can't reload config\n");
+			/* If it failed, wait until the user asks again. */
+			ksmbd_health_status &= ~KSMBD_SHOULD_RELOAD_CONFIG;
 		}
 
 		if (ksmbd_health_status & KSMBD_SHOULD_LIST_CONFIG) {

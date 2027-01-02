@@ -155,7 +155,7 @@ static void add_group(const char *entry)
 		return;
 	}
 
-	g = g_malloc(sizeof(struct smbconf_group));
+	g = g_malloc0(sizeof(struct smbconf_group));
 	g->name = name;
 	g->kv = g_hash_table_new_full((GHashFunc)key_hash,
 				      (GEqualFunc)key_equal,
@@ -177,7 +177,7 @@ static void add_group_key_value(const char *entry)
 	g_autofree char *k =
 		g_strndup(entry, cp_rtrim(entry, delim - 1) + 1 - entry);
 	g_autofree char *v =
-		g_strdup(cp_ltrim(delim + 1));
+		g_strchomp(g_strdup(cp_ltrim(delim + 1)));
 
 	if (cp_smbconf_eol(v) || g_hash_table_lookup(parser.current->kv, k))
 		return;
@@ -533,7 +533,6 @@ static int process_global_conf_kv(GHashTable *kv)
 	}
 
 	if (group_kv_steal(kv, "server request workqueue", &k, &v)) {
-		g_strchomp(v);
 		if (!g_ascii_strcasecmp(v, "unbound"))
 			global_conf.request_wq_mode = KSMBD_WQ_UNBOUND;
 		else
@@ -607,13 +606,32 @@ static void add_group_global_conf(void)
 	add_group_key_value("smb2 leases = yes");
 }
 
+static int is_write_access_conf(enum KSMBD_SHARE_CONF c)
+{
+	return c == KSMBD_SHARE_CONF_READ_ONLY ||
+	       c == KSMBD_SHARE_CONF_WRITABLE ||
+	       c == KSMBD_SHARE_CONF_WRITEABLE ||
+	       c == KSMBD_SHARE_CONF_WRITE_OK;
+}
+
 static void steal_global_share_conf_kv(GHashTable *kv)
 {
 	enum KSMBD_SHARE_CONF c;
+	struct smbconf_group *g;
+	GHashTableIter iter;
+
+	/*
+	 * These affect the same feature, so a share which has one of them must
+	 * not get the default of another. Check before any default is added.
+	 */
+	ghash_for_each(g, parser.groups, iter)
+		for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++)
+			if (is_write_access_conf(c) &&
+			    g_hash_table_lookup(g->kv, KSMBD_SHARE_CONF[c]))
+				g->has_write_access = 1;
 
 	for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++) {
 		g_autofree char *k = NULL, *v = NULL, *entry = NULL;
-		GHashTableIter iter;
 
 		if (KSMBD_SHARE_CONF_IS_BROKEN(c))
 			continue;
@@ -627,6 +645,9 @@ static void steal_global_share_conf_kv(GHashTable *kv)
 
 		ghash_for_each(parser.current, parser.groups, iter) {
 			if (parser.current == parser.global)
+				continue;
+			if (parser.current->has_write_access &&
+			    is_write_access_conf(c))
 				continue;
 
 			add_group_key_value(entry);
@@ -644,13 +665,9 @@ static void ignore_group_kv(struct smbconf_group *group)
 	char *k, *v;
 	GHashTableIter iter;
 
-	if (!g_hash_table_size(group->kv))
-		return;
-
-	pr_debug("Ignored key-values in group `%s'\n", group->name);
-
 	ghash_for_each_steal(k, v, group->kv, iter) {
-		pr_debug("... `%s = %s'\n", k, v);
+		pr_info("Ignored parameter `%s = %s' in section `%s'\n",
+			k, v, group->name);
 
 		g_free(k);
 		g_free(v);
@@ -802,18 +819,22 @@ static void add_user_password(const char *entry)
 	name = pwd = NULL;
 }
 
-static int process_pwddb_entry(char *entry)
+static int check_pwddb_entry(char *entry)
 {
-	if (cp_pwddb_eol(entry))
+	if (cp_pwddb_eol(entry) || is_a_user_password(entry))
 		return 0;
-
-	if (is_a_user_password(entry)) {
-		add_user_password(entry);
-		return 0;
-	}
 
 	pr_err("Invalid pwddb entry `%s'\n", entry);
 	return -EINVAL;
+}
+
+static int process_pwddb_entry(char *entry)
+{
+	int ret = check_pwddb_entry(entry);
+
+	if (!ret && !cp_pwddb_eol(entry))
+		add_user_password(entry);
+	return ret;
 }
 
 int cp_parse_pwddb(char *pwddb)
@@ -828,6 +849,25 @@ int cp_parse_pwddb(char *pwddb)
 			pr_info("No user database\n");
 		}
 	}
+	return ret;
+}
+
+/* Check that the files can be parsed, without changing users or shares. */
+int cp_check_config(char *pwddb, char *smbconf)
+{
+	int ret;
+
+	ret = __mmap_parse_file(pwddb, check_pwddb_entry);
+	if (ret && ret != -ENOENT) {
+		pr_err("Can't parse `%s'\n", pwddb);
+		return ret;
+	}
+
+	cp_smbconf_parser_init();
+	ret = __mmap_parse_file(smbconf, process_smbconf_entry);
+	cp_smbconf_parser_destroy();
+	if (ret)
+		pr_err("Can't parse `%s'\n", smbconf);
 	return ret;
 }
 
@@ -1016,12 +1056,17 @@ void cp_parse_external_smbconf_group(char *name, char **options)
 			continue;
 
 		if (is_a_key_value(option)) {
+			const char *delim = strchr(option, '=');
+			g_autofree char *k =
+				g_strndup(option,
+					  cp_rtrim(option, delim - 1) + 1 -
+					  option);
 			enum KSMBD_SHARE_CONF c;
 
 			for (c = 0; c < KSMBD_SHARE_CONF_MAX; c++)
 				if ((!is_global ||
 				     !KSMBD_SHARE_CONF_IS_GLOBAL(c)) &&
-				    shm_share_config(option, c))
+				    shm_share_config(k, c))
 					break;
 
 			if (c < KSMBD_SHARE_CONF_MAX) {

@@ -200,7 +200,7 @@ static int process_password(char **password)
 
 static void __new_user_nl_cb(struct ksmbd_user *user, GList **nl)
 {
-	if (!test_user_flag(user, KSMBD_USER_FLAG_GUEST_ACCOUNT))
+	if (!user->is_implicit)
 		*nl = g_list_insert_sorted(*nl,
 					   user->name,
 					   (GCompareFunc)strcmp);

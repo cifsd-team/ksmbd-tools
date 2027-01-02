@@ -16,7 +16,7 @@ A section begins with the section name enclosed in brackets (\fB[]\fR) followed 
 A section may contain parameters separated by newlines.
 A parameter consists of a name (i.e. a key) and a value, in that order, separated by an equal sign (\fB=\fR).
 A name may contain leading and trailing tabs and spaces.
-A value, which begins immediately after the equal sign, may contain leading tabs and spaces or be empty.
+A value, which begins immediately after the equal sign, may contain leading and trailing tabs and spaces or be empty.
 A value may be a list of multiple values separated by commas, tabs, and spaces.
 For a list of users, all users in a system group are given by giving the group name prefixed with an at (\fB@\fR).
 A value may have a number suffix, which is either \fBK\fR, \fBM\fR, \fBG\fR, \fBT\fR, \fBP\fR, or \fBE\fR.
@@ -307,6 +307,7 @@ Default: \fBread list = \fR
 Users are allowed read-only access to the share.
 With \fBread only = no\fR, the effect is the same as with \fBwritable = yes\fR.
 The parameter has precedence over \fBwritable\fR, \fBwriteable\fR, and \fBwrite ok\fR.
+If a share is given any of these four, defaults for them in the \fBglobal\fR section do not apply to it.
 
 Default: \fBread only = ; yes\fR
 .TP
@@ -318,6 +319,7 @@ Default: \fBrestrict anonymous = 0\fR
 .TP
 \fBroot directory\fR (G)
 Path of the directory prepended to \fBpath\fR of every share.
+A forward slash (\fB/\fR) is added between them if there is none.
 Somewhat similar to \fBchroot\fR(2).
 
 Default: \fBroot directory = \fR
