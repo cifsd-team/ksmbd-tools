@@ -25,6 +25,8 @@ struct ksmbd_user {
 	int		ref_count;
 	int		flags;
 	int		state;
+	/* Guest account which is not in the user database */
+	int		is_implicit;
 	GRWLock		update_lock;
 	unsigned int	failed_login_count;
 	int		ngroups;

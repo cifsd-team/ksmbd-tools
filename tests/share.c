@@ -250,6 +250,32 @@ static void test_option_names(void)
 	cp_smbconf_parser_destroy();
 }
 
+/* Only guest accounts from the user database are written back to it. */
+static void test_guest_account(void)
+{
+	static char * const names[] = { "alice", "guest" };
+	int i, j;
+
+	usm_init();
+	g_assert_cmpint(usm_add_new_user(g_strdup("alice"), g_strdup("cGFzcw==")),
+			==, 0);
+	for (i = 0; i < G_N_ELEMENTS(names); i++) {
+		/* Several shares can have the same guest account. */
+		for (j = 0; j < 2; j++) {
+			struct ksmbd_user *user;
+
+			g_assert_cmpint(usm_add_guest_account(names[i]), ==, 0);
+			user = usm_lookup_user(names[i]);
+			g_assert_nonnull(user);
+			g_assert_true(test_user_flag(user,
+					KSMBD_USER_FLAG_GUEST_ACCOUNT));
+			g_assert_cmpint(user->is_implicit, ==, i);
+			put_ksmbd_user(user);
+		}
+	}
+	usm_destroy();
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -264,5 +290,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/share/ignored-parameters", test_ignored_parameters);
 	g_test_add_func("/share/trailing-blanks", test_trailing_blanks);
 	g_test_add_func("/share/option-names", test_option_names);
+	g_test_add_func("/share/guest-account", test_guest_account);
 	return g_test_run();
 }
