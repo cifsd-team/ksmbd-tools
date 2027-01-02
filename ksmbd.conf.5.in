@@ -16,7 +16,7 @@ A section begins with the section name enclosed in brackets (\fB[]\fR) followed 
 A section may contain parameters separated by newlines.
 A parameter consists of a name (i.e. a key) and a value, in that order, separated by an equal sign (\fB=\fR).
 A name may contain leading and trailing tabs and spaces.
-A value, which begins immediately after the equal sign, may contain leading tabs and spaces or be empty.
+A value, which begins immediately after the equal sign, may contain leading and trailing tabs and spaces or be empty.
 A value may be a list of multiple values separated by commas, tabs, and spaces.
 For a list of users, all users in a system group are given by giving the group name prefixed with an at (\fB@\fR).
 A value may have a number suffix, which is either \fBK\fR, \fBM\fR, \fBG\fR, \fBT\fR, \fBP\fR, or \fBE\fR.

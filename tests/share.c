@@ -217,6 +217,22 @@ static void test_ignored_parameters(void)
 	g_assert_null(strstr(invalid, "Ignored"));
 }
 
+static void test_trailing_blanks(void)
+{
+	g_auto(GStrv) options = g_strsplit("path = /srv/a b \t; comment|"
+					   "comment = x \t|force user = ; x",
+					   "|", -1);
+
+	cp_smbconf_parser_init();
+	cp_parse_external_smbconf_group("s", options);
+	g_assert_cmpstr(g_hash_table_lookup(parser.current->kv, "path"), ==,
+			"/srv/a b");
+	g_assert_cmpstr(g_hash_table_lookup(parser.current->kv, "comment"), ==,
+			"x");
+	g_assert_null(g_hash_table_lookup(parser.current->kv, "force user"));
+	cp_smbconf_parser_destroy();
+}
+
 int main(int argc, char **argv)
 {
 	g_test_init(&argc, &argv, NULL);
@@ -229,5 +245,6 @@ int main(int argc, char **argv)
 	g_test_add_func("/share/max-connections", test_max_connections);
 	g_test_add_func("/share/root-directory", test_root_dir);
 	g_test_add_func("/share/ignored-parameters", test_ignored_parameters);
+	g_test_add_func("/share/trailing-blanks", test_trailing_blanks);
 	return g_test_run();
 }

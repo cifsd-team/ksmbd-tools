@@ -177,7 +177,7 @@ static void add_group_key_value(const char *entry)
 	g_autofree char *k =
 		g_strndup(entry, cp_rtrim(entry, delim - 1) + 1 - entry);
 	g_autofree char *v =
-		g_strdup(cp_ltrim(delim + 1));
+		g_strchomp(g_strdup(cp_ltrim(delim + 1)));
 
 	if (cp_smbconf_eol(v) || g_hash_table_lookup(parser.current->kv, k))
 		return;
@@ -533,7 +533,6 @@ static int process_global_conf_kv(GHashTable *kv)
 	}
 
 	if (group_kv_steal(kv, "server request workqueue", &k, &v)) {
-		g_strchomp(v);
 		if (!g_ascii_strcasecmp(v, "unbound"))
 			global_conf.request_wq_mode = KSMBD_WQ_UNBOUND;
 		else
